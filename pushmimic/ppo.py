@@ -10,11 +10,11 @@ def mlp(inputs, outputs):
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, actor_dim=132, critic_dim=202):
+    def __init__(self, actor_dim=132, critic_dim=202, action_dim=21):
         super().__init__()
-        self.actor = mlp(actor_dim, 21)
+        self.actor = mlp(actor_dim, action_dim)
         self.critic = mlp(critic_dim, 1)
-        self.log_std = nn.Parameter(torch.full((21,), -1.5))
+        self.log_std = nn.Parameter(torch.full((action_dim,), -1.5))
 
     def forward(self, actor_obs, critic_obs):
         dist = Independent(Normal(self.actor(actor_obs), self.log_std.exp()), 1)

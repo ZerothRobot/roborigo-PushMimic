@@ -1,0 +1,104 @@
+# Copyright (c) 2026-2027 zh
+"""
+内容：按推箱工况训练 G1 非对称 PPO，保存本地策略和优化器。
+用法：python -m pushmimic.g1.train runs/g1grid runs/base --mode baseline --device cuda:1
+"""
+import argparse
+import json
+from itertools import product
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+
+from ..ppo import ActorCritic, gae, losses
+from .env import GridEnv
+
+
+def train(args):
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    torch.set_float32_matmul_precision("high")
+    cases = list(product(range(5, 16), range(16)))
+    if args.cases:
+        cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
+    if not cases or len(cases)>args.worlds:
+        raise ValueError("At least one world per condition is required")
+    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device)
+    net = ActorCritic(142, 220, 23).to(args.device)
+    torch.nn.init.orthogonal_(net.actor[-1].weight, .01)
+    torch.nn.init.zeros_(net.actor[-1].bias)
+    optimizer = torch.optim.Adam(net.parameters(), lr=.0003, eps=1e-5, fused=True)
+    start = 0
+    if args.resume:
+        ck = torch.load(args.output/"latest.pt", map_location=args.device, weights_only=True)
+        if ck["mode"] != args.mode or ck["cases"] != cases or ck["seed"] != args.seed:
+            raise ValueError("Checkpoint mismatch")
+        net.load_state_dict(ck["policy"])
+        optimizer.load_state_dict(ck["optimizer"])
+        start = ck["iteration"]
+    args.output.mkdir(parents=True, exist_ok=args.resume)
+    (args.output/"args.json").write_text(json.dumps(vars(args), default=str, indent=2))
+    clock = time.monotonic()
+    print(f"Start: {args.mode}, {len(cases)} conditions, {args.worlds} worlds", flush=True)
+    for it in range(start+1, args.iterations+1):
+        rows = []
+        with torch.no_grad():
+            for _ in range(args.horizon):
+                actor, critic = env.obs()
+                dist, val = net(actor, critic)
+                action = dist.sample()
+                rew, done, fail = env.step(action)
+                rows.append((actor, critic, action, dist.log_prob(action), val, rew, done, fail))
+            a, c, u, logp, v, r, done, fail = [torch.stack(col) for col in zip(*rows)]
+            last = net.critic(env.obs()[1]).squeeze(-1)
+            adv, ret = gae(r, torch.cat((v, last[None])), done)
+            adv = (adv-adv.mean())/(adv.std()+1e-6)
+            batch = [x.flatten(0,1) for x in (a, c, u, logp, adv, ret)]
+        lr = .0003*max(.1, 1-it/args.iterations)
+        optimizer.param_groups[0]["lr"] = lr
+        for _ in range(4):
+            for ids in torch.randperm(batch[0].shape[0], device=args.device).chunk(4):
+                obs, priv, actions, old, advantage, returns = [x[ids] for x in batch]
+                dist, value = net(obs, priv)
+                pi, vf, entropy = losses(dist, value, actions, old, advantage, returns)
+                loss = pi+vf-.001*entropy
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.)
+                optimizer.step()
+                with torch.no_grad():
+                    net.log_std.clamp_(-3.8, -.7)
+        if it == 1 or it%10 == 0 or it == args.iterations:
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Non-finite PPO loss")
+            stats = dict(iteration=it, reward=r.mean().item(), failure_rate=fail.float().mean().item(),
+                         resets=done.sum().item(), critic_loss=vf.item(), std=net.log_std.exp().mean().item(),
+                         seconds=time.monotonic()-clock)
+            with (args.output/"train.jsonl").open("a") as log:
+                print(json.dumps(stats), file=log)
+            print(json.dumps(stats), flush=True)
+        if it == 1 or it%100 == 0 or it == args.iterations:
+            ck = dict(iteration=it, policy=net.state_dict(), optimizer=optimizer.state_dict(),
+                      cases=cases, mode=args.mode, seed=args.seed)
+            tmp = args.output/"saving.pt"
+            torch.save(ck, tmp)
+            tmp.replace(args.output/"latest.pt")
+            if it%1000 == 0 or it == args.iterations:
+                torch.save(net.state_dict(), args.output/f"policy_{it}.pt")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("data", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--mode", choices=["baseline", "distill"], required=True)
+    parser.add_argument("--cases", type=Path)
+    parser.add_argument("--worlds", type=int, default=4096)
+    parser.add_argument("--horizon", type=int, default=24)
+    parser.add_argument("--iterations", type=int, default=10000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--resume", action="store_true")
+    train(parser.parse_args())
