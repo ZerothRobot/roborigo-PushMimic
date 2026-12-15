@@ -3,6 +3,7 @@
 内容：从零相位在原生 MuJoCo 中评估固定策略及两种工况切换。
 用法：python -m pushmimic.g1.evaluate runs/g1grid runs/base0/latest.pt
 """
+
 import argparse
 import csv
 from itertools import product
@@ -14,18 +15,18 @@ import torch
 from mujoco.rollout import Rollout
 
 from ..ppo import ActorCritic
-from .model import build, Q, V, DT, SUB
+from .model import DT, SUB, Q, V, build
 from .tracking import observe
 
 
 def pitch(quat):
-    w,x,y,z = np.moveaxis(quat, -1, 0)
-    return np.arcsin(np.clip(2*(w*y-x*z), -1., 1.))
+    w, x, y, z = np.moveaxis(quat, -1, 0)
+    return np.arcsin(np.clip(2 * (w * y - x * z), -1.0, 1.0))
 
 
 def force(mass, slope):
     angle = np.deg2rad(slope)
-    return mass*9.81*(np.sin(angle)+.5*np.cos(angle))
+    return mass * 9.81 * (np.sin(angle) + 0.5 * np.cos(angle))
 
 
 @torch.inference_mode()
@@ -35,18 +36,44 @@ def evaluate(folder, checkpoint, cases, output, threads=6, switches=False, save_
     net = ActorCritic(142, 220, 23)
     net.load_state_dict(ck.get("policy", ck))
     net.eval()
-    nominal = torch.tensor(np.load(folder/"nominal.npy"), dtype=torch.float32)
+    nominal = torch.tensor(np.load(folder / "nominal.npy"), dtype=torch.float32)
+    rows, frames, angles = [], [], []
+    # 分批加载网格，限制原生模型占用的内存。
+    for offset in range(0, len(cases), 16):
+        stats, state, pitch_log = rollout(net, nominal, cases[offset : offset + 16], threads, switches)
+        rows.extend(stats)
+        if save_states:
+            frames.append(state)
+            angles.append(pitch_log)
+    if save_states:
+        np.savez_compressed(
+            output.with_suffix(".npz"),
+            state=np.concatenate(frames, 1),
+            cases=cases,
+            pitch=np.concatenate(angles, 1),
+        )
+    with output.open("w", newline="") as fp:
+        writer = csv.DictWriter(fp, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    print(
+        f"Evaluation: {sum(r['success'] for r in rows)}/{len(cases)}, iteration={ck.get('iteration')}, path={output}"
+    )
+    return rows
+
+
+def rollout(net, nominal, cases, threads, switches):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
     initial = nominal[0].double().numpy()
     states = np.tile(initial, (n, 1))
     previous = torch.zeros(n, 23)
     if switches:
-        assert cases == [(15,15), (15,15)]
-    models = [build(m,s) for m,s in cases]
+        assert cases == [(15, 15), (15, 15)]
+    models = [build(m, s) for m, s in cases]
     model = models[0]
-    lo, hi = model.jnt_range[model.actuator_trnid[:,0]].T
-    offset = torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n,3)
+    lo, hi = model.jnt_range[model.actuator_trnid[:, 0]].T
+    offset = torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3)
     qi, vi = torch.tensor(Q), torch.tensor(V)
     pool = Rollout(nthread=threads)
     data = [mj.MjData(model) for _ in range(threads)]
@@ -54,54 +81,70 @@ def evaluate(folder, checkpoint, cases, output, threads=6, switches=False, save_
     alive = np.ones(n, bool)
     forbidden = np.zeros(n, bool)
     contacts = np.zeros(n)
-    energy = np.zeros((n,23))
+    energy = np.zeros((n, 23))
     pitches, frames = [], [states.copy()]
-    kp = model.actuator_gainprm[:,0]
-    kd = -model.actuator_biasprm[:,2]
+    kp = model.actuator_gainprm[:, 0]
+    kd = -model.actuator_biasprm[:, 2]
     fmin, fmax = model.actuator_forcerange.T
     for k in range(450):
         if switches and k == 225:
-            models = [build(5,15), build(15,0)]
+            models = [build(5, 15), build(15, 0)]
             gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
-        obs = observe(torch.tensor(states[:,1:40], dtype=torch.float32), torch.tensor(states[:,40:], dtype=torch.float32),
-                      previous, nominal[k].expand(n,-1), gravity, offset, qi, vi)
+        obs = observe(
+            torch.tensor(states[:, 1:40], dtype=torch.float32),
+            torch.tensor(states[:, 40:], dtype=torch.float32),
+            previous,
+            nominal[k].expand(n, -1),
+            gravity,
+            offset,
+            qi,
+            vi,
+        )
         previous = net.actor(obs)
-        ctrl = np.clip(nominal[k+1, qi+1].numpy()+.25*previous.numpy(), lo, hi)
-        trajectory, sensors = pool.rollout(models, data, states, np.repeat(ctrl[:,None], SUB, 1))
-        before = np.concatenate([states[:,None], trajectory[:,:-1]], 1)
-        tau = np.clip((ctrl[:,None]-before[:,:,1+Q])*kp-before[:,:,40+V]*kd, fmin, fmax)
-        energy += (tau**2).sum(1)*DT/SUB
-        states = trajectory[:,-1].copy()
-        pitches.append(pitch(sensors[:,-1,12:16]))
-        contacts += (sensors[:,:,16:18]>0).any(1).all(1)
-        forbidden |= (sensors[:,:,18:]>0).any((1,2))
-        alive &= states[:,3]>.43
+        ctrl = np.clip(nominal[k + 1, qi + 1].numpy() + 0.25 * previous.numpy(), lo, hi)
+        trajectory, sensors = pool.rollout(models, data, states, np.repeat(ctrl[:, None], SUB, 1))
+        before = np.concatenate([states[:, None], trajectory[:, :-1]], 1)
+        tau = np.clip((ctrl[:, None] - before[:, :, 1 + Q]) * kp - before[:, :, 40 + V] * kd, fmin, fmax)
+        energy += (tau**2).sum(1) * DT / SUB
+        states = trajectory[:, -1].copy()
+        pitches.append(pitch(sensors[:, -1, 12:16]))
+        contacts += (sensors[:, :, 16:18] > 0).any(1).all(1)
+        forbidden |= (sensors[:, :, 18:] > 0).any((1, 2))
+        alive &= states[:, 3] > 0.43
         frames.append(states)
     frames = np.stack(frames)
     pitches = np.stack(pitches)
-    if save_states:
-        np.savez_compressed(output.with_suffix(".npz"), state=frames, cases=cases, pitch=pitches)
     rows = []
     for i, (mass, slope) in enumerate(cases):
-        dist = states[i,33]-initial[33]
-        err = np.linalg.norm(states[i,33:36]-nominal[-1,33:36].numpy())
+        dist = states[i, 33] - initial[33]
+        err = np.linalg.norm(states[i, 33:36] - nominal[-1, 33:36].numpy())
         f = force(mass, slope)
-        work = f*dist
+        work = f * dist
         if switches:
-            work = f*(frames[225,i,33]-initial[33])+force(*[(5,15),(15,0)][i])*(states[i,33]-frames[225,i,33])
-        rows.append(dict(mass=mass, slope=slope, force=f, distance=dist, error=err,
-                         success=int(err<=.1), valid_success=int(err<=.1 and alive[i] and not forbidden[i]),
-                         fallen=int(not alive[i]), forbidden=int(forbidden[i]), bimanual=contacts[i]/450,
-                         pitch=pitches[:,i].mean(), first_pitch=pitches[:225,i].mean(), last_pitch=pitches[225:,i].mean(),
-                         arm_cost=energy[i,13:].sum()/work if work>0 else np.nan,
-                         cost=energy[i].sum()/work if work>0 else np.nan,
-                         switch=["mass","slope"][i] if switches else "none"))
-    with output.open("w", newline="") as fp:
-        writer = csv.DictWriter(fp, fieldnames=rows[0])
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"Evaluation: {sum(r['success'] for r in rows)}/{n}, iteration={ck.get('iteration')}, path={output}")
-    return rows
+            work = f * (frames[225, i, 33] - initial[33]) + force(*[(5, 15), (15, 0)][i]) * (
+                states[i, 33] - frames[225, i, 33]
+            )
+        rows.append(
+            dict(
+                mass=mass,
+                slope=slope,
+                force=f,
+                distance=dist,
+                error=err,
+                success=int(err <= 0.1),
+                valid_success=int(err <= 0.1 and alive[i] and not forbidden[i]),
+                fallen=int(not alive[i]),
+                forbidden=int(forbidden[i]),
+                bimanual=contacts[i] / 450,
+                pitch=pitches[:, i].mean(),
+                first_pitch=pitches[:225, i].mean(),
+                last_pitch=pitches[225:, i].mean(),
+                arm_cost=energy[i, 13:].sum() / work if work > 0 else np.nan,
+                cost=energy[i].sum() / work if work > 0 else np.nan,
+                switch=["mass", "slope"][i] if switches else "none",
+            )
+        )
+    return rows, frames, pitches
 
 
 if __name__ == "__main__":
@@ -113,6 +156,6 @@ if __name__ == "__main__":
     p.add_argument("--save-states", action="store_true")
     p.add_argument("--threads", default=6, type=int)
     args = p.parse_args()
-    grid = [(15,15)]*2 if args.switches else list(product(range(5,16), range(16)))
-    path = args.output or args.checkpoint.parent/("switch.csv" if args.switches else "grid.csv")
+    grid = [(15, 15)] * 2 if args.switches else list(product(range(5, 16), range(16)))
+    path = args.output or args.checkpoint.parent / ("switch.csv" if args.switches else "grid.csv")
     evaluate(args.folder, args.checkpoint, grid, path, args.threads, args.switches, args.save_states)

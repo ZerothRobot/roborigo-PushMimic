@@ -3,11 +3,12 @@
 内容：按推箱工况训练 G1 非对称 PPO，保存本地策略和优化器。
 用法：python -m pushmimic.g1.train runs/g1grid runs/base --mode baseline --device cuda:1
 """
+
 import argparse
 import json
+import time
 from itertools import product
 from pathlib import Path
-import time
 
 import numpy as np
 import torch
@@ -23,26 +24,26 @@ def train(args):
     cases = list(product(range(5, 16), range(16)))
     if args.cases:
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
-    if not cases or len(cases)>args.worlds:
+    if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
     env = GridEnv(args.data, cases, args.mode, args.worlds, args.device)
     net = ActorCritic(142, 220, 23).to(args.device)
-    torch.nn.init.orthogonal_(net.actor[-1].weight, .01)
+    torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
-    optimizer = torch.optim.Adam(net.parameters(), lr=.0003, eps=1e-5, fused=True)
+    optimizer = torch.optim.Adam(net.parameters(), lr=0.0003, eps=1e-5, fused=True)
     start = 0
     if args.resume:
-        ck = torch.load(args.output/"latest.pt", map_location=args.device, weights_only=True)
+        ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if ck["mode"] != args.mode or ck["cases"] != cases or ck["seed"] != args.seed:
             raise ValueError("Checkpoint mismatch")
         net.load_state_dict(ck["policy"])
         optimizer.load_state_dict(ck["optimizer"])
         start = ck["iteration"]
     args.output.mkdir(parents=True, exist_ok=args.resume)
-    (args.output/"args.json").write_text(json.dumps(vars(args), default=str, indent=2))
+    (args.output / "args.json").write_text(json.dumps(vars(args), default=str, indent=2))
     clock = time.monotonic()
     print(f"Start: {args.mode}, {len(cases)} conditions, {args.worlds} worlds", flush=True)
-    for it in range(start+1, args.iterations+1):
+    for it in range(start + 1, args.iterations + 1):
         rows = []
         with torch.no_grad():
             for _ in range(args.horizon):
@@ -54,39 +55,51 @@ def train(args):
             a, c, u, logp, v, r, done, fail = [torch.stack(col) for col in zip(*rows)]
             last = net.critic(env.obs()[1]).squeeze(-1)
             adv, ret = gae(r, torch.cat((v, last[None])), done)
-            adv = (adv-adv.mean())/(adv.std()+1e-6)
-            batch = [x.flatten(0,1) for x in (a, c, u, logp, adv, ret)]
-        lr = .0003*max(.1, 1-it/args.iterations)
+            adv = (adv - adv.mean()) / (adv.std() + 1e-6)
+            batch = [x.flatten(0, 1) for x in (a, c, u, logp, adv, ret)]
+        lr = 0.0003 * max(0.1, 1 - it / args.iterations)
         optimizer.param_groups[0]["lr"] = lr
         for _ in range(4):
             for ids in torch.randperm(batch[0].shape[0], device=args.device).chunk(4):
                 obs, priv, actions, old, advantage, returns = [x[ids] for x in batch]
                 dist, value = net(obs, priv)
                 pi, vf, entropy = losses(dist, value, actions, old, advantage, returns)
-                loss = pi+vf-.001*entropy
+                loss = pi + vf - 0.001 * entropy
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.)
+                torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 optimizer.step()
                 with torch.no_grad():
-                    net.log_std.clamp_(-3.8, -.7)
-        if it == 1 or it%10 == 0 or it == args.iterations:
+                    net.log_std.clamp_(-3.8, -0.7)
+        if it == 1 or it % 10 == 0 or it == args.iterations:
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite PPO loss")
-            stats = dict(iteration=it, reward=r.mean().item(), failure_rate=fail.float().mean().item(),
-                         resets=done.sum().item(), critic_loss=vf.item(), std=net.log_std.exp().mean().item(),
-                         seconds=time.monotonic()-clock)
-            with (args.output/"train.jsonl").open("a") as log:
+            stats = dict(
+                iteration=it,
+                reward=r.mean().item(),
+                failure_rate=fail.float().mean().item(),
+                resets=done.sum().item(),
+                critic_loss=vf.item(),
+                std=net.log_std.exp().mean().item(),
+                seconds=time.monotonic() - clock,
+            )
+            with (args.output / "train.jsonl").open("a") as log:
                 print(json.dumps(stats), file=log)
             print(json.dumps(stats), flush=True)
-        if it == 1 or it%100 == 0 or it == args.iterations:
-            ck = dict(iteration=it, policy=net.state_dict(), optimizer=optimizer.state_dict(),
-                      cases=cases, mode=args.mode, seed=args.seed)
-            tmp = args.output/"saving.pt"
+        if it == 1 or it % 100 == 0 or it == args.iterations:
+            ck = dict(
+                iteration=it,
+                policy=net.state_dict(),
+                optimizer=optimizer.state_dict(),
+                cases=cases,
+                mode=args.mode,
+                seed=args.seed,
+            )
+            tmp = args.output / "saving.pt"
             torch.save(ck, tmp)
-            tmp.replace(args.output/"latest.pt")
-            if it%1000 == 0 or it == args.iterations:
-                torch.save(net.state_dict(), args.output/f"policy_{it}.pt")
+            tmp.replace(args.output / "latest.pt")
+            if it % 1000 == 0 or it == args.iterations:
+                torch.save(net.state_dict(), args.output / f"policy_{it}.pt")
 
 
 if __name__ == "__main__":

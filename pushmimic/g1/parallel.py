@@ -1,10 +1,11 @@
 # Copyright (c) 2026-2027 zh
 """内容：为独立浮动箱体分配逐环境惯性和重力，并重建 CUDA 图。"""
+
 import torch
 import warp as wp
-from mjlab.sim import Simulation, SimulationCfg, MujocoCfg
+from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 
-from .model import build, DT, SUB
+from .model import DT, SUB, build
 
 
 def simulation(params, device):
@@ -13,11 +14,13 @@ def simulation(params, device):
     wp.set_device(device)
     torch.cuda.synchronize()
     torch.cuda.set_stream(wp.stream_to_torch(wp.get_stream()))
-    cfg = SimulationCfg(nconmax=96, njmax=384, mujoco=MujocoCfg(timestep=DT/SUB, iterations=12, ls_iterations=24))
+    cfg = SimulationCfg(
+        nconmax=96, njmax=384, mujoco=MujocoCfg(timestep=DT / SUB, iterations=12, ls_iterations=24)
+    )
     sim = Simulation(num_envs=len(params), cfg=cfg, model=build(), device=device)
-    ratio = params[:, 0]/10.
+    ratio = params[:, 0] / 10.0
     theta = torch.deg2rad(params[:, 1])
-    gravity = -9.81*torch.stack([theta.sin(), torch.zeros_like(theta), theta.cos()], dim=1)
+    gravity = -9.81 * torch.stack([theta.sin(), torch.zeros_like(theta), theta.cos()], dim=1)
     sim.wp_model.opt.gravity = wp.from_torch(gravity, dtype=wp.vec3)
     sim.expand_model_fields(("body_mass", "body_inertia", "body_invweight0", "dof_invweight0", "body_subtreemass"))
     # 自由箱体与机器人运动树相互独立。几何固定时，惯量与质量成正比。
@@ -26,6 +29,6 @@ def simulation(params, device):
     sim.model.body_invweight0[:, -1] /= ratio[:, None]
     sim.model.dof_invweight0[:, -6:] /= ratio[:, None]
     sim.model.body_subtreemass[:, -1] *= ratio
-    sim.model.body_subtreemass[:, 0] += params[:, 0]-10.
+    sim.model.body_subtreemass[:, 0] += params[:, 0] - 10.0
     sim.reset()
     return sim, gravity

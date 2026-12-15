@@ -1,8 +1,19 @@
-# PushMimic · RoboRigo
+# PushMimic · G1 与 RoboRigo
 
-本仓库按 [PushMimic 本地论文](paper/2611.30077v1.pdf) 独立实现 RoboRigo 的仿真研究框架。当前可检查场景与算法接口，尚无正式推箱动作、增强数据集、训练权重或性能结论。详见[设计文档](docs/design.md)和[原作者项目页](https://silvery107.github.io/pushmimic/)。
+主实验为 23 个驱动关节的 Unitree G1 双平板手仿真。RoboRigo 为独立适配实验。两套模型、数据格式和检查点分别管理。[本地论文](paper/2611.30077v1.pdf) · [作者项目页](https://silvery107.github.io/pushmimic/) · [复现设计](docs/design.md)
 
-## 本地仿真
+## G1 仿真实验
+
+在 /data/PushMimic 下执行 `source env.sh`。主实验使用 [G1 子包](pushmimic/g1)，具体参数与完整命令见 [G1 实验说明](docs/g1.md)。本地 runs 目录保留数据与权重，未纳入 Git。
+
+| 目录 | 内容 |
+|---|---|
+| runs/g1grid | 9 秒、3 米基础参考与 176 个工况的首轮优化候选 |
+| runs/accepted | 逐工况筛选的合格参考、来源索引和缺失清单 |
+| runs/base0、base1、base2 | 三个种子的基础参考跟踪 |
+| runs/distill0、distill1、distill2 | 三个种子的增强参考蒸馏 |
+
+## RoboRigo 本地仿真
 
 在仓库根目录运行以下命令。虚拟环境为本项目的 `.venv`，首次创建或重建时执行 `uv sync --locked`。日常使用可直接激活已有环境。
 
@@ -34,7 +45,7 @@ CPU 测试覆盖 12 组场景、固定姿态短时积分、候选轨迹代价和
 
 依赖版本由 [uv.lock](uv.lock) 固定。mjviser 锁定到 0.0.16，保证 MuJoCo 绑定来源唯一。若更换本体仓库位置，更新 pyproject.toml 中的本地路径后执行 `uv lock && uv sync --locked`。
 
-## 论文对应关系
+## RoboRigo 论文对应关系
 
 | 论文 | 实现 | 当前边界 |
 |---|---|---|
