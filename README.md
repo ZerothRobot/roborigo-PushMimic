@@ -4,6 +4,8 @@
 
 ## G1 仿真实验
 
+[三种子结果与起姿对照](docs/results.md) · [并排回放](runs/comparison.mp4) · [混合重置策略](runs/policy.mp4)
+
 在 /data/PushMimic 下执行 `source env.sh`。主实验使用 [G1 子包](pushmimic/g1)，具体参数与完整命令见 [G1 实验说明](docs/g1.md)。本地 runs 目录保留数据与权重，未纳入 Git。
 
 | 目录 | 内容 |

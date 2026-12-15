@@ -1,0 +1,104 @@
+{
+  "base0": {
+    "conditions": 176,
+    "successes": 175,
+    "success_rate": 0.9943181818181818,
+    "valid_successes": 175,
+    "falls": 0,
+    "f50": 108.04545103388568,
+    "km": 0.029534853369260625,
+    "k_alpha": 0.36580762261762745,
+    "regression_count": 175,
+    "arm_cost": 13.030815818541264,
+    "error": 0.020289593402623107,
+    "switch": {
+      "mass": 1,
+      "slope": 1
+    }
+  },
+  "base1": {
+    "conditions": 176,
+    "successes": 175,
+    "success_rate": 0.9943181818181818,
+    "valid_successes": 175,
+    "falls": 0,
+    "f50": 108.04545103388568,
+    "km": 0.11109151310124066,
+    "k_alpha": 0.5161015217858854,
+    "regression_count": 175,
+    "arm_cost": 12.314129848520695,
+    "error": 0.01828168602853408,
+    "switch": {
+      "mass": 0,
+      "slope": 0
+    }
+  },
+  "base2": {
+    "conditions": 176,
+    "successes": 175,
+    "success_rate": 0.9943181818181818,
+    "valid_successes": 175,
+    "falls": 1,
+    "f50": 108.04545103388568,
+    "km": 0.1384862308467072,
+    "k_alpha": 0.38264996951347796,
+    "regression_count": 175,
+    "arm_cost": 14.15134747444336,
+    "error": 0.029129990436595175,
+    "switch": {
+      "mass": 0,
+      "slope": 0
+    }
+  },
+  "distill0": {
+    "conditions": 176,
+    "successes": 93,
+    "success_rate": 0.5284090909090909,
+    "valid_successes": 93,
+    "falls": 83,
+    "f50": 63.212823716055475,
+    "km": 1.0203473115705617,
+    "k_alpha": 1.044547256351079,
+    "regression_count": 93,
+    "arm_cost": 7.3477957631398105,
+    "error": 0.012297321778160246,
+    "switch": {
+      "mass": 0,
+      "slope": 0
+    }
+  },
+  "distill1": {
+    "conditions": 176,
+    "successes": 98,
+    "success_rate": 0.5568181818181818,
+    "valid_successes": 98,
+    "falls": 78,
+    "f50": 65.45635141298581,
+    "km": 1.2683410978574399,
+    "k_alpha": 1.1957316821091801,
+    "regression_count": 98,
+    "arm_cost": 8.26214092196262,
+    "error": 0.012584765971688568,
+    "switch": {
+      "mass": 0,
+      "slope": 0
+    }
+  },
+  "distill2": {
+    "conditions": 176,
+    "successes": 100,
+    "success_rate": 0.5681818181818182,
+    "valid_successes": 100,
+    "falls": 76,
+    "f50": 66.75206959671762,
+    "km": 1.4108509521871204,
+    "k_alpha": 1.1751945827326506,
+    "regression_count": 100,
+    "arm_cost": 7.961237222630342,
+    "error": 0.009989412603661986,
+    "switch": {
+      "mass": 0,
+      "slope": 0
+    }
+  }
+}
