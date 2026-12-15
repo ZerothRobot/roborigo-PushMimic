@@ -24,7 +24,7 @@ def render(args):
             if mask.sum() != 1:
                 raise ValueError("Expected one matching condition")
             frames = file["state"][:, mask][:, 0]
-            label = "策略回放"
+            label = args.label or "策略回放"
         else:
             frames = file["state"]
             meta = json.loads(str(file["meta"]))
@@ -37,7 +37,7 @@ def render(args):
     m.vis.headlight.ambient[:] = 0.48
     m.vis.headlight.diffuse[:] = 0.7
     cam = mj.MjvCamera()
-    cam.azimuth, cam.elevation, cam.distance = 112, -13, 2.9
+    cam.azimuth, cam.elevation, cam.distance = 78, -13, 3.2
     font = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 21)
     cmd = [
         os.getenv("FFMPEG", "ffmpeg"),
@@ -70,7 +70,8 @@ def render(args):
         for k in range(0, len(frames) - 1, 2):
             d.qpos[:] = frames[k, 1:40]
             mj.mj_forward(m, d)
-            cam.lookat[:] = [k / 150 + 0.42, 0, 0.69]
+            cam.lookat[:] = [0.5 * (d.qpos[0] + d.qpos[32]), 0, 0.69]
+            cam.distance = max(3.2, 1.05 * np.linalg.norm(d.qpos[:2] - d.qpos[32:34]) + 1.4)
             viewer.update_scene(d, camera=cam)
             for index in range(-2, 12):
                 sc = viewer.scene
@@ -100,6 +101,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("input", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--label")
     p.add_argument("--mass", type=int, default=10)
     p.add_argument("--slope", type=int, default=0)
     render(p.parse_args())
