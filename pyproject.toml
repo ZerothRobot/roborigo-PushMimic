@@ -1,0 +1,23 @@
+[project]
+name = "pushmimic"
+version = "0.1.0"
+description = "RoboRigo 双臂自适应推箱仿真框架"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "mjlab==1.6.0",
+  # 保持 MuJoCo 3.11 的 Python 绑定只有一个提供方。
+  "mjviser==0.0.16",
+  "mujoco==3.11.0",
+  "mujoco-warp==3.11.0",
+  "warp-lang==1.16.0",
+  "torch==2.15.0",
+  "numpy==2.5.5",
+  "scipy==1.18.1",
+  "roborigo-description",
+]
+
+[tool.uv.sources]
+roborigo-description = { path = "/home/zero/Zeroth-roborigo/roborigo-description", editable = true }
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

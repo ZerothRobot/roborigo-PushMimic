@@ -1,6 +1,5 @@
 # Copyright (c) 2026-2027 zh
 """内容：构建浮动基座与自由箱体场景，批量积分真实关节控制输入。"""
-import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -13,7 +12,7 @@ DT = .02
 SUB = 4
 NQ = 35
 SIDES = ("left", "right")
-XML = Path(os.environ["ROBORIGO_DESCRIPTION"]) / "assets/URDF_v0/mjcf/roborigo.xml"
+XML = Path(rd.__file__).resolve().parents[2] / "assets/URDF_v0/mjcf/roborigo.xml"
 
 
 def scene(mass=.5, slope=0.):

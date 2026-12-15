@@ -1,18 +1,38 @@
 # PushMimic · RoboRigo
 
-本仓库按 [PushMimic 论文](https://arxiv.org/html/2611.30077v1) 独立实现 RoboRigo 的仿真研究框架。当前可检查场景与算法接口，尚无正式推箱动作、增强数据集、训练权重或性能结论。详见[设计文档](docs/design.md)和[原作者项目页](https://silvery107.github.io/pushmimic/)。
+本仓库按 [PushMimic 本地论文](paper/2611.30077v1.pdf) 独立实现 RoboRigo 的仿真研究框架。当前可检查场景与算法接口，尚无正式推箱动作、增强数据集、训练权重或性能结论。详见[设计文档](docs/design.md)和[原作者项目页](https://silvery107.github.io/pushmimic/)。
 
-## 本地检查
+## 本地仿真
+
+在仓库根目录运行以下命令。虚拟环境为本项目的 `.venv`，首次创建或重建时执行 `uv sync --locked`。日常使用可直接激活已有环境。
 
 ```bash
 cd /data/PushMimic
 source env.sh
-python -m unittest discover -s tests -v
+python -m pushmimic.sim --device cuda:1 --num-envs 2
+python -m pushmimic.sim --device cuda:1 --num-envs 2 --mass 1 --slope 3
 ```
 
-检查只在 CPU 上运行，包含 12 组场景构建、固定姿态短时积分、两条候选轨迹的代价计算和无梯度前向计算。不会调用轨迹优化或更新网络参数。
+[仿真入口](pushmimic/sim.py) 通过 mjlab Simulation 加载同一套 MuJoCo 场景，用 MuJoCo Warp 执行两个并行环境。默认箱体质量为 0.5 kg，坡度为 0°。首轮可能等待 Warp 编译。程序检查初始双臂接触，积分 4 个物理步，验证状态有限且仿真时间达到 20 ms，输出 Simulation OK 后退出。该命令为无窗口检查，不启动训练。
 
-默认读取 /home/zero/Zeroth-roborigo 下的 roborigo-description 与 roborigo-rl-mjlab/.venv。可在载入 env.sh 前通过 ROBORIGO_DESCRIPTION、PUSHMIMIC_VENV 指向其他本地副本。实测 Python 3.12.16、MuJoCo 3.11.0、NumPy 2.5.5、SciPy 1.18.1、PyTorch 2.15.0+cu132。机器人模型使用 assets/URDF_v0/mjcf/roborigo.xml。原始资产仅供读取。
+## 环境和文件校验
+
+```bash
+sha256sum -c paper/SHA256SUMS
+uv pip check
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+CPU 测试覆盖 12 组场景、固定姿态短时积分、候选轨迹代价和无梯度网络前向计算。论文版本与来源见 [paper](paper/README.md)。
+
+| 组件 | 本机配置 |
+|---|---|
+| Python | 3.12.16，Linux x86_64 |
+| 仿真 | mjlab 1.6.0、MuJoCo 3.11.0、MuJoCo Warp 3.11.0、Warp 1.16.0 |
+| 计算 | PyTorch 2.15.0、NumPy 2.5.5、SciPy 1.18.1 |
+| 本体 | [pyproject.toml](pyproject.toml) 以可编辑方式引用 /home/zero/Zeroth-roborigo/roborigo-description，使用其 assets/URDF_v0/mjcf/roborigo.xml 与执行器配置 |
+
+依赖版本由 [uv.lock](uv.lock) 固定。mjviser 锁定到 0.0.16，保证 MuJoCo 绑定来源唯一。若更换本体仓库位置，更新 pyproject.toml 中的本地路径后执行 `uv lock && uv sync --locked`。
 
 ## 论文对应关系
 
@@ -41,7 +61,7 @@ baseline 使用基础帧重置与计算奖励。distill 需要显式传入对应
 
 ### 本体适配
 
-- 使用原生 MuJoCo 与 PyTorch，未接入 mjlab 任务注册或 Isaac Lab。场景通过旋转重力表达坡度，沿坡面正向推箱。箱体尺寸为 0.50 × 0.50 × 0.65 m。
+- 原生 MuJoCo 负责轨迹积分和单环境接口，mjlab 负责并行场景检查。尚未注册强化学习训练任务。场景通过旋转重力表达坡度，沿坡面正向推箱。箱体尺寸为 0.50 × 0.50 × 0.65 m。
 - 控制周期内积分 4 次。模型按关节名称读取 PD 增益和转子惯量，保留力矩限幅。仅在内存中排除同侧膝关节连杆与踝滚转连杆的重叠碰撞。
 - 双臂末端以肘关节下游连杆的碰撞几何近似，未建模论文的铰接平板手。连杆接触无法区分前臂与末端接触，后续需细分。
 - [参数文件](configs/roborigo.toml) 为本机实验候选值。contact_fixture 仅提供两帧静态姿态。正式实验需要先提供重定向的基础动作和同步箱体轨迹，核对接触与足底滑移，再验证优化轨迹的可行性。
