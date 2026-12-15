@@ -30,7 +30,9 @@ def force(mass, slope):
 
 
 @torch.inference_mode()
-def evaluate(folder, checkpoint, cases, output, threads=6, switches=False, save_states=False):
+def evaluate(
+    folder, checkpoint, cases, output, threads=6, switches=False, save_states=False, augmented_start=False
+):
     torch.set_num_threads(1)
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
     net = ActorCritic(142, 220, 23)
@@ -40,7 +42,9 @@ def evaluate(folder, checkpoint, cases, output, threads=6, switches=False, save_
     rows, frames, angles = [], [], []
     # 分批加载网格，限制原生模型占用的内存。
     for offset in range(0, len(cases), 16):
-        stats, state, pitch_log = rollout(net, nominal, cases[offset : offset + 16], threads, switches)
+        stats, state, pitch_log = rollout(
+            net, nominal, cases[offset : offset + 16], threads, switches, folder if augmented_start else None
+        )
         rows.extend(stats)
         if save_states:
             frames.append(state)
@@ -62,11 +66,15 @@ def evaluate(folder, checkpoint, cases, output, threads=6, switches=False, save_
     return rows
 
 
-def rollout(net, nominal, cases, threads, switches):
+def rollout(net, nominal, cases, threads, switches, start_folder=None):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
     initial = nominal[0].double().numpy()
     states = np.tile(initial, (n, 1))
+    if start_folder is not None:
+        for i, (mass, slope) in enumerate(cases):
+            with np.load(start_folder / f"m{mass}_s{slope}.npz") as file:
+                states[i] = file["state"][0]
     previous = torch.zeros(n, 23)
     if switches:
         assert cases == [(15, 15), (15, 15)]
@@ -116,12 +124,12 @@ def rollout(net, nominal, cases, threads, switches):
     pitches = np.stack(pitches)
     rows = []
     for i, (mass, slope) in enumerate(cases):
-        dist = states[i, 33] - initial[33]
+        dist = states[i, 33] - frames[0, i, 33]
         err = np.linalg.norm(states[i, 33:36] - nominal[-1, 33:36].numpy())
         f = force(mass, slope)
         work = f * dist
         if switches:
-            work = f * (frames[225, i, 33] - initial[33]) + force(*[(5, 15), (15, 0)][i]) * (
+            work = f * (frames[225, i, 33] - frames[0, i, 33]) + force(*[(5, 15), (15, 0)][i]) * (
                 states[i, 33] - frames[225, i, 33]
             )
         rows.append(
@@ -141,6 +149,7 @@ def rollout(net, nominal, cases, threads, switches):
                 last_pitch=pitches[225:, i].mean(),
                 arm_cost=energy[i, 13:].sum() / work if work > 0 else np.nan,
                 cost=energy[i].sum() / work if work > 0 else np.nan,
+                start="nominal" if start_folder is None else "augmented",
                 switch=["mass", "slope"][i] if switches else "none",
             )
         )
@@ -153,9 +162,21 @@ if __name__ == "__main__":
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--output", type=Path)
     p.add_argument("--switches", action="store_true")
+    p.add_argument("--augmented-start", action="store_true")
     p.add_argument("--save-states", action="store_true")
     p.add_argument("--threads", default=6, type=int)
     args = p.parse_args()
     grid = [(15, 15)] * 2 if args.switches else list(product(range(5, 16), range(16)))
     path = args.output or args.checkpoint.parent / ("switch.csv" if args.switches else "grid.csv")
-    evaluate(args.folder, args.checkpoint, grid, path, args.threads, args.switches, args.save_states)
+    if args.augmented_start and args.output is None:
+        path = path.with_name("augmented_" + path.name)
+    evaluate(
+        args.folder,
+        args.checkpoint,
+        grid,
+        path,
+        args.threads,
+        args.switches,
+        args.save_states,
+        args.augmented_start,
+    )
