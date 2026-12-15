@@ -26,15 +26,27 @@ def train(args):
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
     if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
-    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device)
+    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset)
     net = ActorCritic(142, 220, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
     optimizer = torch.optim.Adam(net.parameters(), lr=0.0003, eps=1e-5, fused=True)
     start = 0
+    if args.initial and not args.resume:
+        source = torch.load(args.initial, map_location=args.device, weights_only=True)
+        if source["cases"] != cases or source["mode"] != args.mode:
+            raise ValueError("Source policy and experiment do not match")
+        net.load_state_dict(source["policy"])
+        with torch.no_grad():
+            net.log_std.fill_(float(np.log(0.12)))
     if args.resume:
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
-        if ck["mode"] != args.mode or ck["cases"] != cases or ck["seed"] != args.seed:
+        if (
+            ck["mode"] != args.mode
+            or ck["cases"] != cases
+            or ck["seed"] != args.seed
+            or ck.get("nominal_reset", 0.0) != args.nominal_reset
+        ):
             raise ValueError("Checkpoint mismatch")
         net.load_state_dict(ck["policy"])
         optimizer.load_state_dict(ck["optimizer"])
@@ -94,6 +106,7 @@ def train(args):
                 cases=cases,
                 mode=args.mode,
                 seed=args.seed,
+                nominal_reset=args.nominal_reset,
             )
             tmp = args.output / "saving.pt"
             torch.save(ck, tmp)
@@ -114,4 +127,9 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--resume", action="store_true")
-    train(parser.parse_args())
+    parser.add_argument("--initial", type=Path)
+    parser.add_argument("--nominal-reset", type=float, default=0.0)
+    options = parser.parse_args()
+    if not 0 <= options.nominal_reset <= 1:
+        parser.error("Reset probability outside [0,1]")
+    train(options)

@@ -51,7 +51,8 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device):
+    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0):
+        self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
         assignment = torch.arange(size, device=device) % len(cases)
@@ -82,6 +83,9 @@ class GridEnv:
         start = torch.randint(450, (self.size,), device=self.device)
         self.k = torch.where(mask, start, self.k)
         init = self.goals[self.ids, self.k]
+        if self.nominal_reset:
+            use_nominal = torch.rand((self.size, 1), device=self.device) < self.nominal_reset
+            init = torch.where(use_nominal, self.nominal[self.k], init)
         q, v = init[:, 1:40].clone(), init[:, 40:].clone()
         q[:, :2] += torch.empty_like(q[:, :2]).uniform_(-0.003, 0.003)
         q[:, self.qi] += torch.empty_like(self.prev).uniform_(-0.012, 0.012)
