@@ -4,9 +4,9 @@
 用法：MUJOCO_GL=egl python -m media.film
 """
 
+import argparse
 import os
 import subprocess
-import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -15,6 +15,12 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 from pushmimic.g1.model import build
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--lang", choices=("zh", "en"), default="zh")
+parser.add_argument("--preview", action="store_true")
+args = parser.parse_args()
+english = args.lang == "en"
+suffix = "-en" if english else ""
 out = Path("runs/film")
 white = "#ffffff"
 W, H = 1920, 1080
@@ -23,6 +29,8 @@ W, H = 1920, 1080
 @lru_cache(None)
 def font(size, bold):
     style = "Bold" if bold else "Regular"
+    if english:
+        return ImageFont.truetype(f"/usr/share/fonts/truetype/liberation/LiberationSans-{style}.ttf", size)
     return ImageFont.truetype(f"/usr/share/fonts/opentype/noto/NotoSansCJK-{style}.ttc", size, index=2)
 
 
@@ -107,12 +115,25 @@ def center(im, s, y, size, color=ink, x=960, progress=1):
     txt(ImageDraw.Draw(im), x, y + round(35 * (1 - k)), s, size, rgb, True, "mm")
 
 
+def caption(zh, en):
+    return en if english else zh
+
+
 def frame(t):
     im = Image.new("RGB", (W, H), "white")
     if t < 4:
         im = shot(mix, t + 1, 48 + 39 * ease(t / 3.7), 4.5 + 0.45 * ease(t / 2))
         center(im, "PushMimic", 103, 118, progress=t * 3)
-        center(im, "15 kg 的箱子，15° 的坡。", 951, 60, blue, progress=(t - 0.54) * 3)
+        center(
+            im,
+            caption("15 kg 的箱子，15° 的坡。", "Can G1 push 15 kg up a 15° ramp?"),
+            951,
+            60,
+            blue,
+            progress=(t - 0.54) * 3,
+        )
+        if english:
+            center(im, "Unitree G1   ·   MuJoCo simulation", 1030, 34, gray, progress=(t - 0.7) * 3)
     elif t < 10:
         u = t - 4
         for j in range(3):
@@ -125,25 +146,65 @@ def frame(t):
                 tw, th = round(454 * q), round(256 * q)
                 if th > 0:
                     im.paste(clip.resize((tw, th)), (240 + 480 * i - tw // 2, 285 + 246 * j - th // 2))
-        center(im, "换个重量，再换个坡度。", 85, 76)
-        center(im, f"{round(176 * ease((u - 0.6) / 1.5))} 种组合", 986, 74, blue, progress=(u - 0.6) * 3)
+        center(im, caption("换个重量，再换个坡度。", "One policy. 11 box weights. 16 slopes."), 85, 76)
+        center(
+            im,
+            f"{round(176 * ease((u - 0.6) / 1.5))} " + caption("种组合", "combinations"),
+            986,
+            74,
+            blue,
+            progress=(u - 0.6) * 3,
+        )
+        if english:
+            center(im, "5–15 kg    ·    0–15°", 1050, 34, gray, progress=(u - 1) * 3)
     elif t < 18:
         u = t - 10
-        center(im, "同一个策略，两种起姿。", 126, 88, progress=u * 3)
+        center(
+            im,
+            caption("同一个策略，两种起姿。", "Same policy. Different starting poses."),
+            126,
+            88,
+            progress=u * 3,
+        )
         for i, track in enumerate((base, aug)):
             x = 480 + 960 * i
             im.paste(shot(track, u * 1.125, 88, 3.3).resize((960, 540)), (960 * i, 238))
-            center(im, ["统一起姿", "按工况起姿"][i], 818, 49, gray, x)
+            center(
+                im,
+                [caption("统一起姿", "One fixed pose"), caption("按工况起姿", "Pose matched to mass and slope")][
+                    i
+                ],
+                818,
+                49,
+                gray,
+                x,
+            )
             center(im, ["291 / 528", "528 / 528"][i], 931, 86, [ink, blue][i], x, (u - 1.3 - 0.3 * i) * 2)
-        center(im, "仿真成功次数    ·    176 种组合 × 3 个随机种子", 1032, 27, gray)
+        center(
+            im,
+            caption(
+                "仿真成功次数    ·    176 种组合 × 3 个随机种子",
+                "Successful pushes in simulation   ·   176 conditions × 3 seeds",
+            ),
+            1032,
+            35 if english else 27,
+            gray,
+        )
     elif t < 24:
         u = t - 18
-        center(im, "训练时，两种起姿各占一半。", 135, 80, progress=u * 2)
+        center(im, caption("训练时，两种起姿各占一半。", "What if we train with both?"), 135, 80, progress=u * 2)
         for i, track in enumerate((base, aug)):
             x = 480 + 960 * i
             im.paste(shot(track, 0, 80 + u * 2, 3.6).resize((960, 540)), (960 * i, 223))
             p = ease((u - 0.4) / 1.5)
-            center(im, ["基础参考", "增强参考"][i], 792, 43, gray, x)
+            center(
+                im,
+                [caption("基础参考", "Standard starting pose"), caption("增强参考", "Pose matched to mass and slope")][i],
+                792,
+                43,
+                gray,
+                x,
+            )
             center(im, f"{round(100 - 50 * p) if i else round(50 * p)}%", 901, 92, [ink, blue][i], x)
         dr = ImageDraw.Draw(im)
         dr.rounded_rectangle((190, 1000, 1730, 1021), 10, fill=blue)
@@ -152,34 +213,59 @@ def frame(t):
     elif t < 34:
         u = min(9, t - 24)
         im = shot(mix, u, 70 + 22 * ease(u / 8), 5.2)
-        center(im, "统一起姿，推上 15° 斜坡。", 106, 76)
+        center(im, caption("统一起姿，推上 15° 斜坡。", "Same fixed start. Now watch G1 push."), 106, 76)
         delta = mix[round(50 * u), 33] - mix[0, 33]
         center(im, f"{delta:.2f} m", 910, 94, blue)
-        center(im, f"G1 仿真    ·    15 kg    ·    原速 {u:.2f} s", 1020, 32, gray)
+        center(
+            im,
+            caption(
+                f"G1 仿真    ·    15 kg    ·    原速 {u:.2f} s",
+                f"MuJoCo   ·   15 kg   ·   15°   ·   Real time   ·   {u:.2f} s",
+            ),
+            1020,
+            32,
+            gray,
+        )
     else:
         u = t - 34
-        if u < 4.5:
-            center(im, "混合重置训练后的 G1", 118, 61, progress=u * 3)
+        if u < (4 if english else 4.5):
+            center(im, caption("混合重置训练后的 G1", "After mixed-reset training"), 118, 61, progress=u * 3)
             center(im, "528 / 528", 363, 200, blue, progress=(u - 0.2) * 2)
-            center(im, "固定工况推箱成功次数", 559, 52, gray)
-            center(im, "推到一半改变箱重或坡度", 759, 47, ink, progress=(u - 1) * 2)
-            center(im, "2 / 6 次成功", 881, 74, blue, progress=(u - 1.3) * 2)
+            center(im, caption("固定工况推箱成功次数", "successful pushes under fixed conditions"), 559, 52, gray)
+            center(
+                im,
+                caption("推到一半改变箱重或坡度", "When mass or slope changed mid-push"),
+                759,
+                47,
+                ink,
+                progress=(u - 1) * 2,
+            )
+            center(im, caption("2 / 6 次成功", "2 of 6 pushes succeeded"), 881, 74, blue, progress=(u - 1.3) * 2)
         else:
-            center(im, "PushMimic", 491, 135, progress=(u - 4.5) * 4)
-            center(im, "Unitree G1    /    MuJoCo", 654, 45, gray, progress=(u - 4.6) * 4)
+            center(im, "PushMimic", 491, 135, progress=(u - (4 if english else 4.5)) * 4)
+            center(
+                im,
+                caption("Unitree G1    /    MuJoCo", "github.com/Lain-Ego0/PushMimic"),
+                654,
+                45,
+                gray,
+                progress=(u - (4.1 if english else 4.6)) * 4,
+            )
+            if english:
+                center(im, "Independent reproduction   ·   Code and pretrained weights", 349, 40, blue, progress=(u - 4) * 4)
     return im
 
 
 # ---------- 编码 ----------
 try:
-    if "--preview" in sys.argv:
+    if args.preview:
         sheet = Image.new("RGB", (1280, 1080))
         for i, t in enumerate([2, 7, 14, 22, 30, 37]):
             pic = frame(t)
             sheet.paste(pic.resize((640, 360)), (640 * (i % 2), 360 * (i // 2)))
-        sheet.save(out / "preview.jpg", quality=93)
+        sheet.save(out / f"preview{suffix}.jpg", quality=93)
     else:
-        frame(2).save(out / "cover.jpg", quality=96)
+        frame(2).save(out / f"cover{suffix}.jpg", quality=96)
         cmd = [
             os.getenv("FFMPEG", "ffmpeg"),
             "-loglevel",
@@ -211,7 +297,7 @@ try:
             "256k",
             "-movflags",
             "+faststart",
-            str(out / "PushMimic.mp4"),
+            str(out / f"PushMimic{suffix}.mp4"),
         ]
         with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
             for k in range(1000):
