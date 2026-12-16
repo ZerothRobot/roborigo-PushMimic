@@ -6,6 +6,8 @@ This is a **third-party reproduction and extension** of [*PushMimic: Learning Ad
 
 How does a Unitree G1 push a box uphill without receiving the box mass or slope angle as policy inputs? We reconstruct a single pushing motion, optimize it for 176 mass and slope combinations, and train one policy to track those motions. Our additional experiments test how much the starting posture matters and whether mixing two types of training resets helps.
 
+![MuJoCo simulation of a Unitree G1 pushing a 15 kg box up a 15° ramp](docs/assets/g1-push.gif)
+
 ## Run a push on CPU
 
 Use Linux x86-64, Bash and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run the setup script from the repository root.

@@ -6,6 +6,8 @@
 
 如果策略无法直接读取箱体质量和坡度，Unitree G1 能否自行调整姿态，把箱子推上坡？我们从一条推箱动作出发，为 176 种质量和坡度组合优化参考轨迹，训练同一个策略完成推箱。补充实验考察初始姿态对成功率的影响，并测试混合重置训练。
 
+![MuJoCo 仿真中的 Unitree G1 沿 15° 斜坡推动 15 kg 箱体](docs/assets/g1-push.gif)
+
 ## 在 CPU 上运行一次推箱
 
 使用 Linux x86-64、Bash 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。在仓库根目录执行以下命令。
