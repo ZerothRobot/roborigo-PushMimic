@@ -1,16 +1,13 @@
 # Copyright (c) 2026-2027 zh
 """内容：构建 G1 双平板手模型和坡面坐标系下的自由箱体。"""
 
-import os
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 import mujoco as mj
 import numpy as np
 
-XML = Path(
-    os.getenv("G1_XML", "/home/zero/Zeroth-roborigo/roborigo-PartyMimic/data/unitree_mujoco_g1/g1_23dof.xml")
-)
+from .assets import XML
+
 SIDES = ("left", "right")
 # 广义位置依次为浮动基座、左右腿与腰、左右臂及各自的被动铰链、箱体。
 Q = np.r_[7:25, 26:31]

@@ -1,7 +1,7 @@
 [project]
 name = "pushmimic"
 version = "0.1.0"
-description = "RoboRigo 双臂自适应推箱仿真框架"
+description = "G1 自适应推箱仿真与策略训练"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "mjlab==1.6.0",
@@ -13,11 +13,7 @@ dependencies = [
   "torch==2.15.0",
   "numpy==2.5.5",
   "scipy==1.18.1",
-  "roborigo-description",
 ]
-
-[tool.uv.sources]
-roborigo-description = { path = "/home/zero/Zeroth-roborigo/roborigo-description", editable = true }
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

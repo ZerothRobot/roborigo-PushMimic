@@ -10,7 +10,7 @@ def mlp(inputs, outputs):
 
 
 class ActorCritic(nn.Module):
-    def __init__(self, actor_dim=132, critic_dim=202, action_dim=21):
+    def __init__(self, actor_dim=142, critic_dim=220, action_dim=23):
         super().__init__()
         self.actor = mlp(actor_dim, action_dim)
         self.critic = mlp(critic_dim, 1)

@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 MUJOCO_LOG.TXT
 .ruff_cache/
+/.assets/

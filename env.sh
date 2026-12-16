@@ -3,7 +3,7 @@
 # 用法：source env.sh
 _pushmimic_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -f "$_pushmimic_root/.venv/bin/activate" ]]; then
-    echo 'Missing virtual environment. Run uv sync --locked.' >&2
+    echo 'Missing virtual environment. Run bash setup.sh.' >&2
     unset _pushmimic_root
     return 1
 fi

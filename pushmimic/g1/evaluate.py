@@ -60,9 +60,8 @@ def evaluate(
         writer = csv.DictWriter(fp, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
-    print(
-        f"Evaluation: {sum(r['success'] for r in rows)}/{len(cases)}, iteration={ck.get('iteration')}, path={output}"
-    )
+    update = f", iteration={ck['iteration']}" if "iteration" in ck else ""
+    print(f"Evaluation: {sum(r['success'] for r in rows)}/{len(cases)}{update}, path={output}")
     return rows
 
 
@@ -161,16 +160,26 @@ if __name__ == "__main__":
     p.add_argument("folder", type=Path)
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--output", type=Path)
-    p.add_argument("--switches", action="store_true")
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument("--switches", action="store_true")
+    selection.add_argument("--case", type=int, nargs=2, metavar=("KG", "DEG"))
+    p.add_argument("--require-success", action="store_true")
     p.add_argument("--augmented-start", action="store_true")
     p.add_argument("--save-states", action="store_true")
     p.add_argument("--threads", default=6, type=int)
     args = p.parse_args()
     grid = [(15, 15)] * 2 if args.switches else list(product(range(5, 16), range(16)))
+    if args.case:
+        if tuple(args.case) not in grid:
+            p.error("Expected a box mass of 5-15 kg and slope of 0-15 degrees.")
+        grid = [tuple(args.case)]
     path = args.output or args.checkpoint.parent / ("switch.csv" if args.switches else "grid.csv")
+    if args.case and args.output is None:
+        path = path.with_name(f"m{args.case[0]}_s{args.case[1]}.csv")
     if args.augmented_start and args.output is None:
         path = path.with_name("augmented_" + path.name)
-    evaluate(
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = evaluate(
         args.folder,
         args.checkpoint,
         grid,
@@ -180,3 +189,5 @@ if __name__ == "__main__":
         args.save_states,
         args.augmented_start,
     )
+    if args.require_success and not all(row["valid_success"] for row in rows):
+        raise SystemExit("Evaluation failed: endpoint, fall or contact check.")

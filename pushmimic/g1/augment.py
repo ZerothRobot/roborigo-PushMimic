@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..scene import Physics
 from .model import Q, build
+from .physics import Physics
 from .reference import compensation, features, nominal
 
 
