@@ -11,7 +11,9 @@ from pushmimic.g1.evaluate import force
 from pushmimic.g1.metrics import threshold
 from pushmimic.g1.model import Q, V, build
 from pushmimic.g1.reference import features, nominal
-from pushmimic.g1.tracking import observe, rotate, torso
+from pushmimic.g1.tracking import rotate, torso
+from pushmimic.g1.camera import StereoCamera
+from pushmimic.g1.vision import ACTOR_DIM, CRITIC_DIM, SENSOR_DIM, Tracker, triangulate
 from pushmimic.ppo import ActorCritic
 
 
@@ -61,21 +63,65 @@ class G1(unittest.TestCase):
             atol=1e-7,
         )
 
+    def geometry(self):
+        d = mj.MjData(self.model)
+        d.qpos[:] = self.ref[0, 1:40]
+        mj.mj_forward(self.model, d)
+        p = torch.tensor(d.xpos, dtype=torch.float32).repeat(2, 1, 1)
+        q = torch.tensor(d.xquat, dtype=torch.float32).repeat(2, 1, 1)
+        return p, q
+
+    def test_triangulation(self):
+        camera = StereoCamera(self.model, 2, "cpu", noise=0, dropout=0)
+        p, q = self.geometry()
+        p[1, camera.box, 1] += 0.04
+        pixels, visible = camera.project(p, q)
+        pose, valid = triangulate(pixels)
+        self.assertTrue((visible & valid).all())
+        inv = q[:, camera.torso].clone()
+        inv[:, 1:] *= -1
+        expected = rotate(inv, p[:, camera.box] - p[:, camera.torso])
+        torch.testing.assert_close(pose[:, :3], expected, atol=0.005, rtol=0)
+
+    def test_visibility(self):
+        camera = StereoCamera(self.model, 2, "cpu", noise=0, dropout=0)
+        p, q = self.geometry()
+        p[0, camera.box, 1] += 2
+        ray = p[1, camera.box] + torch.tensor([-0.45, 0.05, 0.38])
+        eye = p[1, camera.torso] + rotate(q[1, camera.torso], camera.eyes[0])
+        p[1, camera.arms[0]] = (eye + ray) / 2
+        pixels, visible = camera.project(p, q)
+        self.assertFalse(visible.any())
+        self.assertFalse(pixels.any())
+
+    def test_delay_dropout_reset(self):
+        p, q = self.geometry()
+        camera = StereoCamera(self.model, 2, "cpu", noise=0, dropout=0)
+        tracker = Tracker(2, "cpu")
+        reset = torch.ones(2, dtype=torch.bool)
+        tracker.update(*camera.capture(p, q, reset), reset)
+        self.assertFalse(tracker.fresh.any())
+        reset.zero_()
+        tracker.update(*camera.capture(p, q, reset), reset)
+        self.assertTrue(tracker.fresh.all())
+        reset[1] = True
+        camera.dropout = 1
+        tracker.update(*camera.capture(p, q, reset), reset)
+        self.assertTrue(tracker.fresh[0])
+        self.assertFalse(tracker.pose[1].any())
+        self.assertFalse(tracker.rate[1].any())
+        for _ in range(6):
+            tracker.update(*camera.capture(p, q, reset), reset)
+        self.assertFalse(tracker.fresh.any())
+        self.assertFalse(tracker.pose.any())
+
     def test_asymmetry(self):
         ref = torch.tensor(self.ref[:2], dtype=torch.float32)
-        obs = observe(
-            ref[:, 1:40],
-            ref[:, 40:],
-            torch.zeros(2, 23),
-            ref,
-            torch.zeros(2, 3),
-            torch.zeros(2, 3),
-            torch.tensor(Q),
-            torch.tensor(V),
-        )
-        net = ActorCritic(142, 220, 23)
-        first, _ = net(obs, torch.randn(2, 220))
-        other, _ = net(obs, torch.randn(2, 220))
+        tracker = Tracker(2, "cpu")
+        obs = tracker.observe(torch.zeros(2, SENSOR_DIM), torch.zeros(2, 23), ref[:, 1 + Q], ref[:, 40 + V])
+        net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23)
+        first, _ = net(obs, torch.randn(2, CRITIC_DIM))
+        other, _ = net(obs, torch.randn(2, CRITIC_DIM))
         torch.testing.assert_close(first.mean, other.mean)
         self.assertEqual(tuple(first.mean.shape), (2, 23))
 

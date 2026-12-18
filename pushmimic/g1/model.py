@@ -18,7 +18,7 @@ NQ = 39
 NV = 37
 
 
-def build(mass=10.0, slope=0.0):
+def build(mass=10.0, slope=0.0, *, onboard=False):
     root = ET.parse(XML).getroot()
     root.find("compiler").set("meshdir", str(XML.resolve().parent / "meshes"))
     world = root.find("worldbody")
@@ -96,6 +96,13 @@ def build(mass=10.0, slope=0.0):
             continue
         geom.set("name", f"collision_{i}")
         ET.SubElement(sensors, "contact", geom1="crate", geom2=f"collision_{i}", data="found", num="1")
+    if onboard:
+        # 传感器排序与驱动器顺序一致，前缀保持参考生成器的布局。
+        for kind in ("jointpos", "jointvel"):
+            for act in acts:
+                ET.SubElement(sensors, kind, joint=act.get("joint"))
+        ET.SubElement(sensors, "gyro", site="imu")
+        ET.SubElement(sensors, "accelerometer", site="imu")
     m = mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
     angle = np.deg2rad(slope)
     m.opt.gravity[:] = [-9.81 * np.sin(angle), 0, -9.81 * np.cos(angle)]

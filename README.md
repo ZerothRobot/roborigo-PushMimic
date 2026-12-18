@@ -8,29 +8,17 @@ How does a Unitree G1 push a box uphill without receiving the box mass or slope 
 
 ![MuJoCo simulation of a Unitree G1 pushing a 15 kg box up a 15° ramp](docs/assets/g1-push.gif)
 
-## Run a push on CPU
+## [机载双目视觉实验](docs/g1-vision.md)
 
-Use Linux x86-64, Bash and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run the setup script from the repository root.
+本分支在特征级仿真中通过箱面标记的双目角点估计箱体状态。演示和下表来自 `g1-reproduction-v1` 理想状态反馈基准。随附的 `examples/g1/mixed.pt` 仅适用于该基准。
 
-```bash
-bash setup.sh
-```
-
-The first run needs internet access and several GB of disk space for the full training dependencies. The script creates a Python 3.12 environment in `.venv`, installs the locked packages, and downloads the [Unitree G1 model](https://github.com/unitreerobotics/unitree_mujoco/tree/1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d/unitree_robots/g1) into `.assets/g1`. It checks [SHA-256 hashes](configs/g1.sha256) before running the [included mixed-reset policy](examples/g1/mixed.pt) in headless MuJoCo. No GPU or training run is required.
-
-Expect **Evaluation: 1/1** for a 15 kg box on a 15° ramp. The G1 has 9 seconds to push the box 3 m. The script checks for a final position error of at most 10 cm, no fall, and no unintended body contact with the box. It writes metrics to `runs/demo/push.csv` and states to `runs/demo/push.npz`.
-
-To use an existing model, export `G1_XML` with the absolute path to a compatible `g1_23dof.xml` before setup and keep it set for subsequent commands. The XML needs a sibling `meshes/` directory.
-
-## Evaluate the included policy
+在 Linux x86-64 环境安装 uv 后执行 `bash setup.sh` 校验资源并运行 CPU 测试。然后依照[参考轨迹生成与验收](docs/g1.md)准备完整的 `runs/accepted`，在 CUDA 环境执行以下命令。
 
 ```bash
-source env.sh
-python -m unittest discover -s tests -v
-python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv --require-success
+bash train-vision.sh runs/accepted runs/vision0 cuda:1
 ```
 
-The checkpoint comes from seed 0 after 10,000 distillation updates and 2,400 mixed-reset updates. The grid covers 5–15 kg in 1 kg steps and 0–15° in 1° steps. To replay one case, add `--case 10 5` and use a separate output filename.
+蒸馏和混合重置训练分别保存在 `runs/vision0/distill` 与 `runs/vision0/mixed`。每个阶段自动执行固定工况和切换工况评估。
 
 ## What changed with mixed resets?
 

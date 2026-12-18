@@ -16,7 +16,8 @@ from mujoco.rollout import Rollout
 
 from ..ppo import ActorCritic
 from .model import DT, SUB, Q, V, build
-from .tracking import observe
+from .camera import StereoCamera
+from .vision import ACTOR_DIM, CRITIC_DIM, SENSOR_DIM, Tracker
 
 
 def pitch(quat):
@@ -35,7 +36,7 @@ def evaluate(
 ):
     torch.set_num_threads(1)
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    net = ActorCritic(142, 220, 23)
+    net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23)
     net.load_state_dict(ck.get("policy", ck))
     net.eval()
     nominal = torch.tensor(np.load(folder / "nominal.npy"), dtype=torch.float32)
@@ -77,14 +78,20 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     previous = torch.zeros(n, 23)
     if switches:
         assert cases == [(15, 15), (15, 15)]
-    models = [build(m, s) for m, s in cases]
+    models = [build(m, s, onboard=True) for m, s in cases]
     model = models[0]
     lo, hi = model.jnt_range[model.actuator_trnid[:, 0]].T
-    offset = torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3)
+    ctrl = np.tile(nominal[0, 1 + Q].numpy(), (n, 1))
     qi, vi = torch.tensor(Q), torch.tensor(V)
     pool = Rollout(nthread=threads)
     data = [mj.MjData(model) for _ in range(threads)]
-    gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
+    camera = StereoCamera(model, n, "cpu", shared_noise=True)
+    tracker = Tracker(n, "cpu")
+    reset = torch.ones(n, dtype=torch.bool)
+    readings = np.empty((n, SENSOR_DIM), dtype=np.float32)
+    pos = np.empty((n, model.nbody, 3), dtype=np.float32)
+    quat = np.empty((n, model.nbody, 4), dtype=np.float32)
+    detected = np.zeros(n)
     alive = np.ones(n, bool)
     forbidden = np.zeros(n, bool)
     contacts = np.zeros(n)
@@ -95,17 +102,21 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     fmin, fmax = model.actuator_forcerange.T
     for k in range(450):
         if switches and k == 225:
-            models = [build(5, 15), build(15, 0)]
-            gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
-        obs = observe(
-            torch.tensor(states[:, 1:40], dtype=torch.float32),
-            torch.tensor(states[:, 40:], dtype=torch.float32),
-            previous,
-            nominal[k].expand(n, -1),
-            gravity,
-            offset,
-            qi,
-            vi,
+            models = [build(5, 15, onboard=True), build(15, 0, onboard=True)]
+        for i, m in enumerate(models):
+            d = data[0]
+            mj.mj_setState(m, d, states[i], mj.mjtState.mjSTATE_FULLPHYSICS)
+            d.ctrl[:] = ctrl[i]
+            d.qacc_warmstart[:] = 0
+            mj.mj_forward(m, d)
+            readings[i], pos[i], quat[i] = d.sensordata[-SENSOR_DIM:], d.xpos, d.xquat
+        pixels, valid = camera.capture(torch.from_numpy(pos), torch.from_numpy(quat), reset)
+        tracker.update(pixels, valid, reset)
+        reset.zero_()
+        detected += tracker.fresh[:, 0].numpy()
+        obs = tracker.observe(
+            torch.from_numpy(readings), previous,
+            nominal[k, 1 + qi].expand(n, -1), nominal[k, 40 + vi].expand(n, -1),
         )
         previous = net.actor(obs)
         ctrl = np.clip(nominal[k + 1, qi + 1].numpy() + 0.25 * previous.numpy(), lo, hi)
@@ -116,7 +127,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
         states = trajectory[:, -1].copy()
         pitches.append(pitch(sensors[:, -1, 12:16]))
         contacts += (sensors[:, :, 16:18] > 0).any(1).all(1)
-        forbidden |= (sensors[:, :, 18:] > 0).any((1, 2))
+        forbidden |= (sensors[:, :, 18:-SENSOR_DIM] > 0).any((1, 2))
         alive &= states[:, 3] > 0.43
         frames.append(states)
     frames = np.stack(frames)
@@ -133,6 +144,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
             )
         rows.append(
             dict(
+                vision_valid=detected[i] / 450,
                 mass=mass,
                 slope=slope,
                 force=f,

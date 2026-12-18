@@ -8,29 +8,17 @@
 
 ![MuJoCo 仿真中的 Unitree G1 沿 15° 斜坡推动 15 kg 箱体](docs/assets/g1-push.gif)
 
-## 在 CPU 上运行一次推箱
+## [机载双目视觉实验](docs/g1-vision.md)
 
-使用 Linux x86-64、Bash 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。在仓库根目录执行以下命令。
+本分支在特征级仿真中通过箱面标记的双目角点估计箱体状态。演示和下表来自 `g1-reproduction-v1` 理想状态反馈基准。随附的 `examples/g1/mixed.pt` 仅适用于该基准。
 
-```bash
-bash setup.sh
-```
-
-首次安装需要联网，完整训练依赖占用数 GB 磁盘空间。脚本在 `.venv` 创建 Python 3.12 环境，安装锁定依赖，将 [Unitree G1 模型](https://github.com/unitreerobotics/unitree_mujoco/tree/1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d/unitree_robots/g1) 下载到 `.assets/g1` 并[校验文件](configs/g1.sha256)。随后在无窗口 MuJoCo 中运行[随附的混合重置策略](examples/g1/mixed.pt)。无需 GPU 或自行训练。
-
-预期输出为 **Evaluation: 1/1**。G1 在 15° 坡面上推动 15 kg 箱体，目标为 9 秒推进 3 m。验收要求终点位置误差不超过 10 cm、全程无跌倒且无非法部位接触箱体。指标和物理状态分别写入 `runs/demo/push.csv` 和 `runs/demo/push.npz`。
-
-已有兼容模型时，可在运行脚本前将环境变量 `G1_XML` 设为 `g1_23dof.xml` 的绝对路径，并在后续命令中保留该变量。XML 同级目录需包含 `meshes/`。
-
-## 评估随附策略
+在 Linux x86-64 环境安装 uv 后执行 `bash setup.sh` 校验资源并运行 CPU 测试。然后依照[参考轨迹生成与验收](docs/g1.md)准备完整的 `runs/accepted`，在 CUDA 环境执行以下命令。
 
 ```bash
-source env.sh
-python -m unittest discover -s tests -v
-python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv --require-success
+bash train-vision.sh runs/accepted runs/vision0 cuda:1
 ```
 
-随附权重来自种子 0，完成了 10000 次蒸馏训练和 2400 次混合重置训练。质量为 5 至 15 kg，间隔 1 kg，坡度为 0 至 15°，间隔 1°。单独测试 10 kg、5° 时，在评估命令中追加 `--case 10 5` 并另设输出文件名。
+蒸馏和混合重置训练分别保存在 `runs/vision0/distill` 与 `runs/vision0/mixed`。每个阶段自动执行固定工况和切换工况评估。
 
 ## 混合重置的效果
 

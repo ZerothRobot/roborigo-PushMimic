@@ -17,7 +17,7 @@ def simulation(params, device):
     cfg = SimulationCfg(
         nconmax=96, njmax=384, mujoco=MujocoCfg(timestep=DT / SUB, iterations=12, ls_iterations=24)
     )
-    sim = Simulation(num_envs=len(params), cfg=cfg, model=build(), device=device)
+    sim = Simulation(num_envs=len(params), cfg=cfg, model=build(onboard=True), device=device)
     ratio = params[:, 0] / 10.0
     theta = torch.deg2rad(params[:, 1])
     gravity = -9.81 * torch.stack([theta.sin(), torch.zeros_like(theta), theta.cos()], dim=1)

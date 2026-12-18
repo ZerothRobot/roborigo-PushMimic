@@ -28,42 +28,11 @@ def error(a, b):
     return 2 * torch.acos((a * b).sum(-1).abs().clamp(max=1))
 
 
-def rotvec(q):
-    v = q[..., 1:] * torch.where(q[..., :1] < 0, -1.0, 1.0)
-    norm = v.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-    return v * (2 * torch.atan2(norm, q[..., :1].abs()) / norm)
-
-
 def torso(q, offset):
     half = q[:, 19:20] / 2
     zero = torch.zeros_like(half)
     yaw = torch.cat((half.cos(), zero, zero, half.sin()), 1)
     return q[:, :3] + rotate(q[:, 3:7], offset), multiply(q[:, 3:7], yaw)
-
-
-def observe(q, v, prev, nominal, gravity, offset, qi, vi):
-    p, r = torso(q, offset)
-    rp, rr = torso(nominal[:, 1:40], offset)
-    base, inv = inverse(q[:, 3:7]), inverse(r)
-    return torch.cat(
-        (
-            q[:, qi],
-            v[:, vi] * 0.1,
-            rotate(base, v[:, :3]),
-            v[:, 3:6] * 0.25,
-            rotate(base, gravity / 9.81),
-            prev,
-            rotate(inv, q[:, 32:35] - p),
-            rotvec(multiply(inv, q[:, 35:39])),
-            rotate(inv, v[:, 31:34]),
-            rotate(inv, rotate(q[:, 35:39], v[:, 34:37])),
-            nominal[:, 1 + qi],
-            nominal[:, 40 + vi] * 0.1,
-            rotate(inv, rp - p),
-            rotvec(multiply(inv, rr)),
-        ),
-        1,
-    )
 
 
 def relative(x, quat, vel, torso_id):

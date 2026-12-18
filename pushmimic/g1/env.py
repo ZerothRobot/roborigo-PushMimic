@@ -9,7 +9,9 @@ import torch
 
 from .model import SUB, Q, V
 from .parallel import simulation
-from .tracking import observe, relative, reward
+from .camera import StereoCamera
+from .tracking import relative, reward
+from .vision import SENSOR_DIM, Tracker
 
 
 def dataset(folder, cases, mode):
@@ -51,7 +53,7 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0):
+    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, seed=0):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
@@ -60,6 +62,8 @@ class GridEnv:
         self.ids = assignment if mode == "distill" else torch.zeros_like(assignment)
         self.sim, self.gravity = simulation(self.params, device)
         m = self.sim.mj_model
+        self.camera = StereoCamera(m, size, device, seed=seed)
+        self.tracker = Tracker(size, device)
         self.torso_id = m.body("torso_link").id
 
         def tensor(x):
@@ -94,19 +98,18 @@ class GridEnv:
         self.d.qpos[:] = torch.where(mask, q, self.d.qpos[:])
         self.d.qvel[:] = torch.where(mask, v, self.d.qvel[:])
         self.d.qacc_warmstart[:] = torch.where(mask, 0.0, self.d.qacc_warmstart[:])
+        self.d.ctrl[:] = torch.where(mask, self.nominal[self.k][:, 1 + self.qi], self.d.ctrl[:])
+        self.sim.forward()
+        pixels, valid = self.camera.capture(self.d.xpos[:], self.d.xquat[:], mask[:, 0])
+        self.tracker.update(pixels, valid, mask[:, 0])
         self.prev = torch.where(mask, 0.0, self.prev)
         self.prev2 = torch.where(mask, 0.0, self.prev2)
 
     def obs(self):
-        actor = observe(
-            self.d.qpos[:],
-            self.d.qvel[:],
-            self.prev,
-            self.nominal[self.k],
-            self.gravity,
-            self.offset,
-            self.qi,
-            self.vi,
+        # 纯读取，PPO 额外查询末帧价值不会推进视觉历史。
+        nominal = self.nominal[self.k]
+        actor = self.tracker.observe(
+            self.d.sensordata[:, -SENSOR_DIM:], self.prev, nominal[:, 1 + self.qi], nominal[:, 40 + self.vi]
         )
         target = self.goals[self.ids, self.k, 1:]
         critic = torch.cat((actor, self.params * 0.1, target[:, :39], target[:, 39:] * 0.1), 1)
@@ -119,7 +122,7 @@ class GridEnv:
         forbidden = torch.zeros_like(self.k, dtype=torch.bool)
         for _ in range(SUB):
             self.sim.step()
-            forbidden |= (self.d.sensordata[:, 18:] > 0).any(1)
+            forbidden |= (self.d.sensordata[:, 18:-SENSOR_DIM] > 0).any(1)
         self.sim.forward()
         value, fail = reward(self, action, ctrl, self.goals[self.ids, self.k], forbidden)
         done = fail | (self.k == 450)

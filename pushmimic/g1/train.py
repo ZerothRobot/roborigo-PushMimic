@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .vision import ACTOR_DIM, CRITIC_DIM
 from ..ppo import ActorCritic, gae, losses
 from .env import GridEnv
 
@@ -26,8 +27,8 @@ def train(args):
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
     if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
-    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset)
-    net = ActorCritic(142, 220, 23).to(args.device)
+    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.seed)
+    net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
     optimizer = torch.optim.Adam(net.parameters(), lr=0.0003, eps=1e-5, fused=True)
@@ -87,6 +88,7 @@ def train(args):
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite PPO loss")
             stats = dict(
+                vision_valid=a[:, :, -2].mean().item(),
                 iteration=it,
                 reward=r.mean().item(),
                 failure_rate=fail.float().mean().item(),
