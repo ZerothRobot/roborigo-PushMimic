@@ -30,6 +30,15 @@ def train(args):
         raise ValueError("At least one world per condition is required")
     if args.dynamic and (args.mode != "distill" or args.cases):
         raise ValueError("Dynamic training requires the full distill grid")
+    if args.anchor and not args.dynamic:
+        raise ValueError("Anchor requires dynamic training")
+    anchor = None
+    if args.anchor:
+        ref = torch.load(args.anchor, map_location=args.device, weights_only=True)
+        if ref["cases"] != cases or ref["profile"] != args.profile:
+            raise ValueError("Anchor mismatch")
+        anchor = ActorCritic().to(args.device).eval().requires_grad_(False)
+        anchor.load_state_dict(ref["policy"])
     env = GridEnv(
         args.data,
         cases,
@@ -40,6 +49,7 @@ def train(args):
         args.profile,
         args.seed,
         args.dynamic,
+        args.anchor is not None,
     )
     extra = EXTRA if args.dynamic else 0
     net = ActorCritic(142 + extra, 220 + extra, 23).to(args.device)
@@ -51,7 +61,9 @@ def train(args):
         source = torch.load(args.initial, map_location=args.device, weights_only=True)
         if source["cases"] != cases or source["mode"] != args.mode:
             raise ValueError("Source policy and experiment do not match")
-        net.load_state_dict(expand(source["policy"]) if args.dynamic else source["policy"])
+        net.load_state_dict(
+            expand(source["policy"]) if args.dynamic and not source.get("dynamic") else source["policy"]
+        )
         if not args.dynamic:
             with torch.no_grad():
                 net.log_std.fill_(float(np.log(0.12)))
@@ -59,6 +71,7 @@ def train(args):
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
             ck["mode"] != args.mode
+            or ck.get("refine", False) != bool(anchor)
             or ck.get("dynamic", False) != args.dynamic
             or ck["cases"] != cases
             or ck["seed"] != args.seed
@@ -75,8 +88,13 @@ def train(args):
     print(f"Start: {args.mode}, {len(cases)} conditions, {args.worlds} worlds", flush=True)
     for it in range(start + 1, args.iterations + 1):
         rows = []
+        fixed = []
+        if anchor:
+            env.dynamic.progress = it / args.iterations
         with torch.no_grad():
             for _ in range(args.horizon):
+                if anchor:
+                    fixed.append(env.dynamic.event == 451)
                 actor, critic = env.obs()
                 dist, val = net(actor, critic)
                 action = dist.sample()
@@ -87,7 +105,12 @@ def train(args):
             adv, ret = gae(r, torch.cat((v, last[None])), done)
             adv = (adv - adv.mean()) / (adv.std() + 1e-6)
             batch = [x.flatten(0, 1) for x in (a, c, u, logp, adv, ret)]
-        lr = (0.00006 if args.dynamic else 0.0003) * max(0.1, 1 - it / args.iterations)
+            if anchor:
+                mask = torch.stack(fixed).flatten()
+                labels = anchor.actor(batch[0][:, :142])
+        lr = (0.000035 if anchor else 0.00006 if args.dynamic else 0.0003) * max(
+            0.1, 1 - it / args.iterations
+        )
         optimizer.param_groups[0]["lr"] = lr
         for _ in range(4):
             for ids in torch.randperm(batch[0].shape[0], device=args.device).chunk(4):
@@ -95,6 +118,9 @@ def train(args):
                 dist, value = net(obs, priv)
                 pi, vf, entropy = losses(dist, value, actions, old, advantage, returns)
                 loss = pi + vf - 0.001 * entropy
+                if anchor:
+                    imitation = (dist.mean - labels[ids]).square().mean(1)
+                    loss += 40 * (imitation * mask[ids]).mean()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -107,6 +133,7 @@ def train(args):
             stats = {
                 "iteration": it,
                 "dynamic": args.dynamic,
+                "refine": bool(anchor),
                 "reward": r.mean().item(),
                 "failure_rate": fail.float().mean().item(),
                 "resets": done.sum().item(),
@@ -121,6 +148,7 @@ def train(args):
             ck = {
                 "iteration": it,
                 "dynamic": args.dynamic,
+                "refine": bool(anchor),
                 "policy": net.state_dict(),
                 "optimizer": optimizer.state_dict(),
                 "cases": cases,
@@ -132,7 +160,7 @@ def train(args):
             tmp = args.output / "saving.pt"
             torch.save(ck, tmp)
             tmp.replace(args.output / "latest.pt")
-            if it % 1000 == 0 or it == args.iterations:
+            if it % (400 if anchor else 1000) == 0 or it == args.iterations:
                 torch.save(net.state_dict(), args.output / f"policy_{it}.pt")
 
 
@@ -151,6 +179,7 @@ if __name__ == "__main__":
     parser.add_argument("--initial", type=Path)
     parser.add_argument("--nominal-reset", type=float, default=0.0)
     parser.add_argument("--profile", choices=PROFILES, default="mild")
+    parser.add_argument("--anchor", type=Path)
     parser.add_argument("--dynamic", action="store_true")
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:

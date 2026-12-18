@@ -11,6 +11,7 @@ from .dynamic import Schedule
 from .mocap import SENSOR_DIM, Estimator, Simulator
 from .model import SUB, Q, V
 from .parallel import simulation
+from .refine import Refine
 from .tracking import relative, reward
 
 
@@ -68,6 +69,7 @@ class GridEnv:
         profile="mild",
         seed=0,
         dynamic=False,
+        refine=False,
     ):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
@@ -99,7 +101,7 @@ class GridEnv:
         self.sensor = Simulator(profile, device, seed)
         self.estimator = Estimator(self.offset)
         self.d = self.sim.data
-        self.dynamic = Schedule(self, cases) if dynamic else None
+        self.dynamic = (Refine if refine else Schedule)(self, cases) if dynamic else None
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):
