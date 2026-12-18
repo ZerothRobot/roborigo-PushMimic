@@ -8,8 +8,9 @@ import numpy as np
 import torch
 
 from .model import SUB, Q, V
-from .parallel import simulation
 from .onboard import Onboard
+from .parallel import simulation
+from .refine import Refine
 from .student import Student
 from .tracking import relative, reward
 from .vision import SENSOR_DIM
@@ -26,7 +27,11 @@ def dataset(folder, cases, mode):
         with np.load(folder / f"m{m}_s{s}.npz") as file:
             meta = json.loads(str(file["meta"]))
             state = file["state"]
-        if (meta["mass"], meta["slope"]) != (m, s) or state.shape != ref.shape or not np.isfinite(state).all():
+        if (
+            (meta["mass"], meta["slope"]) != (m, s)
+            or state.shape != ref.shape
+            or not np.isfinite(state).all()
+        ):
             raise ValueError(f"Invalid reference: {m}, {s}")
         if (
             meta["forbidden"]
@@ -54,14 +59,14 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, seed=0):
+    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, seed=0, dynamic=False):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
         assignment = torch.arange(size, device=device) % len(cases)
         self.params = torch.tensor(cases, device=device, dtype=torch.float32)[assignment]
         self.ids = assignment if mode == "distill" else torch.zeros_like(assignment)
-        self.sim, self.gravity = simulation(self.params, device)
+        self.sim, self.gravity = simulation(self.params, device, dynamic)
         m = self.sim.mj_model
         self.onboard = Onboard(m, size, device, seed=seed)
         self.torso_id = m.body("torso_link").id
@@ -82,11 +87,16 @@ class GridEnv:
         self.prev = torch.zeros((size, 23), device=device)
         self.prev2 = torch.zeros_like(self.prev)
         self.d = self.sim.data
+        self.dynamic = Refine(self, cases) if dynamic else None
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):
         start = torch.randint(450, (self.size,), device=self.device)
         self.k = torch.where(mask, start, self.k)
+        if self.dynamic:
+            self.dynamic.reset(self, mask)
+            self.ids = torch.where(self.k >= self.dynamic.event, self.dynamic.goal, self.ids)
+            self.dynamic.apply(self)
         init = self.goals[self.ids, self.k]
         if self.nominal_reset:
             use_nominal = torch.rand((self.size, 1), device=self.device) < self.nominal_reset
@@ -101,6 +111,8 @@ class GridEnv:
         self.d.qacc_warmstart[:] = torch.where(mask, 0.0, self.d.qacc_warmstart[:])
         self.d.ctrl[:] = torch.where(mask, self.nominal[self.k][:, 1 + self.qi], self.d.ctrl[:])
         self.sim.forward()
+        if self.dynamic:
+            self.dynamic.com = self.d.subtree_com[:, 1, :2].clone()
         self.reset_mask = mask
         packet = self.onboard.sample(
             self.d.sensordata[:, -SENSOR_DIM:], self.d.xpos[:], self.d.xquat[:], self.gravity, mask[:, 0]
@@ -118,6 +130,8 @@ class GridEnv:
         return actor, critic
 
     def step(self, action):
+        if self.dynamic:
+            self.dynamic.before_step(self)
         self.k += 1
         ctrl = torch.clamp(self.nominal[self.k][:, self.qi + 1] + 0.25 * action, self.low, self.high)
         self.d.ctrl[:] = ctrl
@@ -127,6 +141,8 @@ class GridEnv:
             forbidden |= (self.d.sensordata[:, 18:-SENSOR_DIM] > 0).any(1)
         self.sim.forward()
         value, fail = reward(self, action, ctrl, self.goals[self.ids, self.k], forbidden)
+        if self.dynamic:
+            value += self.dynamic.bonus(self)
         done = fail | (self.k == 450)
         self.prev2, self.prev = self.prev, action
         self.reset(done)

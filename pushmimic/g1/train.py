@@ -14,10 +14,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .student import ACTOR_DIM, CRITIC_DIM
-from .teacher import Teacher
 from ..ppo import ActorCritic, gae, losses
 from .env import GridEnv
+from .student import ACTOR_DIM, CRITIC_DIM
+from .teacher import Teacher
 
 
 def train(args):
@@ -29,11 +29,17 @@ def train(args):
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
     if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
-    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.seed)
+    if args.dynamic and (args.mode != "distill" or args.cases or not args.teacher):
+        raise ValueError("Dynamic student requires full grid and teacher")
+    env = GridEnv(
+        args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.seed, args.dynamic
+    )
     net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
     teacher = Teacher(args.teacher, env, args.seed) if args.teacher else None
+    if args.dynamic and teacher.history is None:
+        raise ValueError("Dynamic teacher required")
     teacher_hash = hashlib.sha256(args.teacher.read_bytes()).hexdigest() if teacher else None
     if teacher and not args.initial and not args.resume:
         teacher.initialize(net)
@@ -44,12 +50,14 @@ def train(args):
         if source["cases"] != cases or source["mode"] != args.mode:
             raise ValueError("Source policy and experiment do not match")
         net.load_state_dict(source["policy"])
-        with torch.no_grad():
-            net.log_std.fill_(float(np.log(0.12)))
+        if not args.dynamic:
+            with torch.no_grad():
+                net.log_std.fill_(float(np.log(0.12)))
     if args.resume:
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
             ck.get("teacher_hash") != teacher_hash
+            or ck.get("dynamic", False) != args.dynamic
             or ck["mode"] != args.mode
             or ck["cases"] != cases
             or ck["seed"] != args.seed
@@ -64,6 +72,8 @@ def train(args):
     clock = time.monotonic()
     print(f"Start: {args.mode}, {len(cases)} conditions, {args.worlds} worlds", flush=True)
     for it in range(start + 1, args.iterations + 1):
+        if args.dynamic:
+            env.dynamic.progress = it / args.iterations
         rows = []
         with torch.no_grad():
             for _ in range(args.horizon):
@@ -97,36 +107,38 @@ def train(args):
         if it == 1 or it % 10 == 0 or it == args.iterations:
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite PPO loss")
-            stats = dict(
-                teacher_mse=imitation.item() if teacher else None,
-                plane_valid=a[:, :, -3].mean().item(),
-                vision_valid=a[:, :, -2].mean().item(),
-                iteration=it,
-                reward=r.mean().item(),
-                failure_rate=fail.float().mean().item(),
-                resets=done.sum().item(),
-                critic_loss=vf.item(),
-                std=net.log_std.exp().mean().item(),
-                seconds=time.monotonic() - clock,
-            )
+            stats = {
+                "teacher_mse": imitation.item() if teacher else None,
+                "plane_valid": a[:, :, -3].mean().item(),
+                "vision_valid": a[:, :, -2].mean().item(),
+                "iteration": it,
+                "dynamic": args.dynamic,
+                "reward": r.mean().item(),
+                "failure_rate": fail.float().mean().item(),
+                "resets": done.sum().item(),
+                "critic_loss": vf.item(),
+                "std": net.log_std.exp().mean().item(),
+                "seconds": time.monotonic() - clock,
+            }
             with (args.output / "train.jsonl").open("a") as log:
                 print(json.dumps(stats), file=log)
             print(json.dumps(stats), flush=True)
         if it == 1 or it % 100 == 0 or it == args.iterations:
-            ck = dict(
-                iteration=it,
-                policy=net.state_dict(),
-                teacher_hash=teacher_hash,
-                optimizer=optimizer.state_dict(),
-                cases=cases,
-                mode=args.mode,
-                seed=args.seed,
-                nominal_reset=args.nominal_reset,
-            )
+            ck = {
+                "iteration": it,
+                "dynamic": args.dynamic,
+                "policy": net.state_dict(),
+                "teacher_hash": teacher_hash,
+                "optimizer": optimizer.state_dict(),
+                "cases": cases,
+                "mode": args.mode,
+                "seed": args.seed,
+                "nominal_reset": args.nominal_reset,
+            }
             tmp = args.output / "saving.pt"
             torch.save(ck, tmp)
             tmp.replace(args.output / "latest.pt")
-            if it % 1000 == 0 or it == args.iterations:
+            if it % (400 if args.dynamic else 1000) == 0 or it == args.iterations:
                 torch.save(net.state_dict(), args.output / f"policy_{it}.pt")
 
 
@@ -144,6 +156,7 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--initial", type=Path)
     parser.add_argument("--nominal-reset", type=float, default=0.0)
+    parser.add_argument("--dynamic", action="store_true")
     parser.add_argument("--teacher", type=Path)
     parser.add_argument("--teacher-weight", type=float, default=80.0)
     options = parser.parse_args()

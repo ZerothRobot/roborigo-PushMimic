@@ -33,7 +33,15 @@ def force(mass, slope):
 
 @torch.inference_mode()
 def evaluate(
-    folder, checkpoint, cases, output, threads=6, switches=False, save_states=False, augmented_start=False
+    folder,
+    checkpoint,
+    cases,
+    output,
+    threads=6,
+    switches=False,
+    save_states=False,
+    augmented_start=False,
+    friction=False,
 ):
     torch.set_num_threads(1)
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -45,7 +53,13 @@ def evaluate(
     # 分批加载网格，限制原生模型占用的内存。
     for offset in range(0, len(cases), 16):
         stats, state, pitch_log = rollout(
-            net, nominal, cases[offset : offset + 16], threads, switches, folder if augmented_start else None
+            net,
+            nominal,
+            cases[offset : offset + 16],
+            threads,
+            switches,
+            folder if augmented_start else None,
+            friction,
         )
         rows.extend(stats)
         if save_states:
@@ -67,7 +81,7 @@ def evaluate(
     return rows
 
 
-def rollout(net, nominal, cases, threads, switches, start_folder=None):
+def rollout(net, nominal, cases, threads, switches, start_folder=None, friction=False):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
     initial = nominal[0].double().numpy()
@@ -77,7 +91,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
             with np.load(start_folder / f"m{mass}_s{slope}.npz") as file:
                 states[i] = file["state"][0]
     previous = torch.zeros(n, 23)
-    if switches:
+    if switches or friction:
         assert cases == [(15, 15), (15, 15)]
     models = [build(m, s, onboard=True) for m, s in cases]
     model = models[0]
@@ -104,6 +118,9 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     kd = -model.actuator_biasprm[:, 2]
     fmin, fmax = model.actuator_forcerange.T
     for k in range(450):
+        if friction and k == 225:
+            for model_i, mu in zip(models, (0.32, 0.68)):
+                model_i.geom("crate").friction[0] = mu
         if switches and k == 225:
             models = [build(5, 15, onboard=True), build(15, 0, onboard=True)]
             gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
@@ -146,28 +163,33 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
             work = f * (frames[225, i, 33] - frames[0, i, 33]) + force(*[(5, 15), (15, 0)][i]) * (
                 states[i, 33] - frames[225, i, 33]
             )
+        if friction:
+            delta = ((0.32, 0.68)[i] - 0.5) * mass * 9.81 * np.cos(np.deg2rad(slope))
+            work += delta * (states[i, 33] - frames[225, i, 33])
         rows.append(
-            dict(
-                vision_valid=detected[i] / 450,
-                plane_valid=planes[i] / 450,
-                mass=mass,
-                slope=slope,
-                force=f,
-                distance=dist,
-                error=err,
-                success=int(err <= 0.1),
-                valid_success=int(err <= 0.1 and alive[i] and not forbidden[i]),
-                fallen=int(not alive[i]),
-                forbidden=int(forbidden[i]),
-                bimanual=contacts[i] / 450,
-                pitch=pitches[:, i].mean(),
-                first_pitch=pitches[:225, i].mean(),
-                last_pitch=pitches[225:, i].mean(),
-                arm_cost=energy[i, 13:].sum() / work if work > 0 else np.nan,
-                cost=energy[i].sum() / work if work > 0 else np.nan,
-                start="nominal" if start_folder is None else "augmented",
-                switch=["mass", "slope"][i] if switches else "none",
-            )
+            {
+                "vision_valid": detected[i] / 450,
+                "plane_valid": planes[i] / 450,
+                "mass": mass,
+                "slope": slope,
+                "force": f,
+                "distance": dist,
+                "error": err,
+                "success": int(err <= 0.1),
+                "valid_success": int(err <= 0.1 and alive[i] and not forbidden[i]),
+                "fallen": int(not alive[i]),
+                "forbidden": int(forbidden[i]),
+                "bimanual": contacts[i] / 450,
+                "pitch": pitches[:, i].mean(),
+                "first_pitch": pitches[:225, i].mean(),
+                "last_pitch": pitches[225:, i].mean(),
+                "arm_cost": energy[i, 13:].sum() / work if work > 0 else np.nan,
+                "cost": energy[i].sum() / work if work > 0 else np.nan,
+                "start": "nominal" if start_folder is None else "augmented",
+                "switch": ["mass", "slope"][i]
+                if switches
+                else (["mu0.32", "mu0.68"][i] if friction else "none"),
+            }
         )
     return rows, frames, pitches
 
@@ -178,6 +200,7 @@ if __name__ == "__main__":
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--output", type=Path)
     selection = p.add_mutually_exclusive_group()
+    selection.add_argument("--friction", action="store_true")
     selection.add_argument("--switches", action="store_true")
     selection.add_argument("--case", type=int, nargs=2, metavar=("KG", "DEG"))
     p.add_argument("--require-success", action="store_true")
@@ -185,12 +208,14 @@ if __name__ == "__main__":
     p.add_argument("--save-states", action="store_true")
     p.add_argument("--threads", default=6, type=int)
     args = p.parse_args()
-    grid = [(15, 15)] * 2 if args.switches else list(product(range(5, 16), range(16)))
+    grid = [(15, 15)] * 2 if args.switches or args.friction else list(product(range(5, 16), range(16)))
     if args.case:
         if tuple(args.case) not in grid:
             p.error("Expected a box mass of 5-15 kg and slope of 0-15 degrees.")
         grid = [tuple(args.case)]
     path = args.output or args.checkpoint.parent / ("switch.csv" if args.switches else "grid.csv")
+    if args.friction and args.output is None:
+        path = path.with_name("friction.csv")
     if args.case and args.output is None:
         path = path.with_name(f"m{args.case[0]}_s{args.case[1]}.csv")
     if args.augmented_start and args.output is None:
@@ -205,6 +230,7 @@ if __name__ == "__main__":
         args.switches,
         args.save_states,
         args.augmented_start,
+        args.friction,
     )
     if args.require_success and not all(row["valid_success"] for row in rows):
         raise SystemExit("Evaluation failed: endpoint, fall or contact check.")

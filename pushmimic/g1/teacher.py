@@ -4,13 +4,16 @@
 import torch
 
 from ..ppo import ActorCritic
+from .dynamic import EXTRA, History
 from .teacher_sensor import Estimator, Simulator
 
 
 class Teacher:
     def __init__(self, checkpoint, env, seed):
         ck = torch.load(checkpoint, map_location=env.device, weights_only=True)
-        self.net = ActorCritic(142, 220, 23).to(env.device)
+        extra = EXTRA if ck.get("dynamic") else 0
+        self.history = History() if extra else None
+        self.net = ActorCritic(142 + extra, 220 + extra, 23).to(env.device)
         self.net.load_state_dict(ck["policy"])
         self.net.eval().requires_grad_(False)
         self.sensor = Simulator(ck["profile"], env.device, seed + 123)
@@ -38,4 +41,6 @@ class Teacher:
         packet = self.sensor.sample(raw, env.gravity, env.reset_mask)
         self.estimator.update(packet, env.reset_mask)
         obs = self.estimator.observe(env.prev, env.nominal[env.k], env.qi, env.vi)
+        if self.history:
+            obs = self.history.update(obs, env.reset_mask)
         return self.net.actor(obs)
