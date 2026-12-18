@@ -5,6 +5,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import time
 from itertools import product
@@ -13,7 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .vision import ACTOR_DIM, CRITIC_DIM
+from .student import ACTOR_DIM, CRITIC_DIM
+from .teacher import Teacher
 from ..ppo import ActorCritic, gae, losses
 from .env import GridEnv
 
@@ -31,6 +33,10 @@ def train(args):
     net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
+    teacher = Teacher(args.teacher, env, args.seed) if args.teacher else None
+    teacher_hash = hashlib.sha256(args.teacher.read_bytes()).hexdigest() if teacher else None
+    if teacher and not args.initial and not args.resume:
+        teacher.initialize(net)
     optimizer = torch.optim.Adam(net.parameters(), lr=0.0003, eps=1e-5, fused=True)
     start = 0
     if args.initial and not args.resume:
@@ -43,7 +49,8 @@ def train(args):
     if args.resume:
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
-            ck["mode"] != args.mode
+            ck.get("teacher_hash") != teacher_hash
+            or ck["mode"] != args.mode
             or ck["cases"] != cases
             or ck["seed"] != args.seed
             or ck.get("nominal_reset", 0.0) != args.nominal_reset
@@ -62,22 +69,25 @@ def train(args):
             for _ in range(args.horizon):
                 actor, critic = env.obs()
                 dist, val = net(actor, critic)
+                label = teacher.label(env) if teacher else dist.mean
                 action = dist.sample()
                 rew, done, fail = env.step(action)
-                rows.append((actor, critic, action, dist.log_prob(action), val, rew, done, fail))
-            a, c, u, logp, v, r, done, fail = [torch.stack(col) for col in zip(*rows)]
+                rows.append((actor, critic, action, dist.log_prob(action), val, rew, done, fail, label))
+            a, c, u, logp, v, r, done, fail, labels = [torch.stack(col) for col in zip(*rows)]
             last = net.critic(env.obs()[1]).squeeze(-1)
             adv, ret = gae(r, torch.cat((v, last[None])), done)
             adv = (adv - adv.mean()) / (adv.std() + 1e-6)
-            batch = [x.flatten(0, 1) for x in (a, c, u, logp, adv, ret)]
-        lr = 0.0003 * max(0.1, 1 - it / args.iterations)
+            batch = [x.flatten(0, 1) for x in (a, c, u, logp, adv, ret, labels)]
+        lr = (0.00005 if teacher else 0.0003) * max(0.1, 1 - it / args.iterations)
         optimizer.param_groups[0]["lr"] = lr
         for _ in range(4):
             for ids in torch.randperm(batch[0].shape[0], device=args.device).chunk(4):
-                obs, priv, actions, old, advantage, returns = [x[ids] for x in batch]
+                obs, priv, actions, old, advantage, returns, targets = [x[ids] for x in batch]
                 dist, value = net(obs, priv)
                 pi, vf, entropy = losses(dist, value, actions, old, advantage, returns)
-                loss = pi + vf - 0.001 * entropy
+                imitation = (dist.mean - targets).square().mean()
+                weight = args.teacher_weight * max(0.2, 1 - it / args.iterations) if teacher else 0.0
+                loss = pi + vf - 0.001 * entropy + weight * imitation
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -88,6 +98,8 @@ def train(args):
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite PPO loss")
             stats = dict(
+                teacher_mse=imitation.item() if teacher else None,
+                plane_valid=a[:, :, -3].mean().item(),
                 vision_valid=a[:, :, -2].mean().item(),
                 iteration=it,
                 reward=r.mean().item(),
@@ -104,6 +116,7 @@ def train(args):
             ck = dict(
                 iteration=it,
                 policy=net.state_dict(),
+                teacher_hash=teacher_hash,
                 optimizer=optimizer.state_dict(),
                 cases=cases,
                 mode=args.mode,
@@ -131,6 +144,8 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--initial", type=Path)
     parser.add_argument("--nominal-reset", type=float, default=0.0)
+    parser.add_argument("--teacher", type=Path)
+    parser.add_argument("--teacher-weight", type=float, default=80.0)
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")

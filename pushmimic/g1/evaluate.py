@@ -16,8 +16,9 @@ from mujoco.rollout import Rollout
 
 from ..ppo import ActorCritic
 from .model import DT, SUB, Q, V, build
-from .camera import StereoCamera
-from .vision import ACTOR_DIM, CRITIC_DIM, SENSOR_DIM, Tracker
+from .onboard import Onboard
+from .student import ACTOR_DIM, CRITIC_DIM, Student
+from .vision import SENSOR_DIM
 
 
 def pitch(quat):
@@ -85,8 +86,10 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     qi, vi = torch.tensor(Q), torch.tensor(V)
     pool = Rollout(nthread=threads)
     data = [mj.MjData(model) for _ in range(threads)]
-    camera = StereoCamera(model, n, "cpu", shared_noise=True)
-    tracker = Tracker(n, "cpu")
+    sensor = Onboard(model, n, "cpu", shared_noise=True)
+    student = Student(torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3))
+    gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
+    planes = np.zeros(n)
     reset = torch.ones(n, dtype=torch.bool)
     readings = np.empty((n, SENSOR_DIM), dtype=np.float32)
     pos = np.empty((n, model.nbody, 3), dtype=np.float32)
@@ -103,6 +106,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     for k in range(450):
         if switches and k == 225:
             models = [build(5, 15, onboard=True), build(15, 0, onboard=True)]
+            gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
         for i, m in enumerate(models):
             d = data[0]
             mj.mj_setState(m, d, states[i], mj.mjtState.mjSTATE_FULLPHYSICS)
@@ -110,14 +114,14 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
             d.qacc_warmstart[:] = 0
             mj.mj_forward(m, d)
             readings[i], pos[i], quat[i] = d.sensordata[-SENSOR_DIM:], d.xpos, d.xquat
-        pixels, valid = camera.capture(torch.from_numpy(pos), torch.from_numpy(quat), reset)
-        tracker.update(pixels, valid, reset)
-        reset.zero_()
-        detected += tracker.fresh[:, 0].numpy()
-        obs = tracker.observe(
-            torch.from_numpy(readings), previous,
-            nominal[k, 1 + qi].expand(n, -1), nominal[k, 40 + vi].expand(n, -1),
+        packet = sensor.sample(
+            torch.from_numpy(readings), torch.from_numpy(pos), torch.from_numpy(quat), gravity, reset
         )
+        student.update(packet, reset)
+        reset.zero_()
+        detected += student.fresh[:, 0].numpy()
+        planes += student.plane_valid[:, 0].numpy()
+        obs = student.observe(previous, nominal[k].expand(n, -1), qi, vi)
         previous = net.actor(obs)
         ctrl = np.clip(nominal[k + 1, qi + 1].numpy() + 0.25 * previous.numpy(), lo, hi)
         trajectory, sensors = pool.rollout(models, data, states, np.repeat(ctrl[:, None], SUB, 1))
@@ -145,6 +149,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
         rows.append(
             dict(
                 vision_valid=detected[i] / 450,
+                plane_valid=planes[i] / 450,
                 mass=mass,
                 slope=slope,
                 force=f,

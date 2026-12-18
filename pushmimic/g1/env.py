@@ -9,9 +9,10 @@ import torch
 
 from .model import SUB, Q, V
 from .parallel import simulation
-from .camera import StereoCamera
+from .onboard import Onboard
+from .student import Student
 from .tracking import relative, reward
-from .vision import SENSOR_DIM, Tracker
+from .vision import SENSOR_DIM
 
 
 def dataset(folder, cases, mode):
@@ -62,8 +63,7 @@ class GridEnv:
         self.ids = assignment if mode == "distill" else torch.zeros_like(assignment)
         self.sim, self.gravity = simulation(self.params, device)
         m = self.sim.mj_model
-        self.camera = StereoCamera(m, size, device, seed=seed)
-        self.tracker = Tracker(size, device)
+        self.onboard = Onboard(m, size, device, seed=seed)
         self.torso_id = m.body("torso_link").id
 
         def tensor(x):
@@ -72,6 +72,7 @@ class GridEnv:
         self.nominal, self.goals = tensor(nominal), tensor(targets)
         self.links = torch.stack([link_frames(m, t, device, self.torso_id) for t in targets])
         self.offset = tensor(m.body("torso_link").pos).expand(size, 3)
+        self.student = Student(self.offset)
         self.up = tensor([0, 0, 1]).expand(size, 3)
         self.qi, self.vi = (torch.as_tensor(x, device=device) for x in (Q, V))
         self.low, self.high = tensor(m.jnt_range[m.actuator_trnid[:, 0]]).T
@@ -100,17 +101,18 @@ class GridEnv:
         self.d.qacc_warmstart[:] = torch.where(mask, 0.0, self.d.qacc_warmstart[:])
         self.d.ctrl[:] = torch.where(mask, self.nominal[self.k][:, 1 + self.qi], self.d.ctrl[:])
         self.sim.forward()
-        pixels, valid = self.camera.capture(self.d.xpos[:], self.d.xquat[:], mask[:, 0])
-        self.tracker.update(pixels, valid, mask[:, 0])
+        self.reset_mask = mask
+        packet = self.onboard.sample(
+            self.d.sensordata[:, -SENSOR_DIM:], self.d.xpos[:], self.d.xquat[:], self.gravity, mask[:, 0]
+        )
+        self.student.update(packet, mask[:, 0])
         self.prev = torch.where(mask, 0.0, self.prev)
         self.prev2 = torch.where(mask, 0.0, self.prev2)
 
     def obs(self):
         # 纯读取，PPO 额外查询末帧价值不会推进视觉历史。
         nominal = self.nominal[self.k]
-        actor = self.tracker.observe(
-            self.d.sensordata[:, -SENSOR_DIM:], self.prev, nominal[:, 1 + self.qi], nominal[:, 40 + self.vi]
-        )
+        actor = self.student.observe(self.prev, nominal, self.qi, self.vi)
         target = self.goals[self.ids, self.k, 1:]
         critic = torch.cat((actor, self.params * 0.1, target[:, :39], target[:, 39:] * 0.1), 1)
         return actor, critic

@@ -28,6 +28,12 @@ def error(a, b):
     return 2 * torch.acos((a * b).sum(-1).abs().clamp(max=1))
 
 
+def rotvec(q):
+    v = q[..., 1:] * torch.where(q[..., :1] < 0, -1.0, 1.0)
+    norm = v.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+    return v * (2 * torch.atan2(norm, q[..., :1].abs()) / norm)
+
+
 def torso(q, offset):
     half = q[:, 19:20] / 2
     zero = torch.zeros_like(half)
