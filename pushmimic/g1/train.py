@@ -14,6 +14,7 @@ import numpy as np
 import torch
 
 from ..ppo import ActorCritic, gae, losses
+from .dynamic import EXTRA, expand
 from .env import GridEnv
 from .mocap import PROFILES
 
@@ -27,10 +28,21 @@ def train(args):
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
     if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
+    if args.dynamic and (args.mode != "distill" or args.cases):
+        raise ValueError("Dynamic training requires the full distill grid")
     env = GridEnv(
-        args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.profile, args.seed
+        args.data,
+        cases,
+        args.mode,
+        args.worlds,
+        args.device,
+        args.nominal_reset,
+        args.profile,
+        args.seed,
+        args.dynamic,
     )
-    net = ActorCritic(142, 220, 23).to(args.device)
+    extra = EXTRA if args.dynamic else 0
+    net = ActorCritic(142 + extra, 220 + extra, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
     optimizer = torch.optim.Adam(net.parameters(), lr=0.0003, eps=1e-5, fused=True)
@@ -39,13 +51,15 @@ def train(args):
         source = torch.load(args.initial, map_location=args.device, weights_only=True)
         if source["cases"] != cases or source["mode"] != args.mode:
             raise ValueError("Source policy and experiment do not match")
-        net.load_state_dict(source["policy"])
-        with torch.no_grad():
-            net.log_std.fill_(float(np.log(0.12)))
+        net.load_state_dict(expand(source["policy"]) if args.dynamic else source["policy"])
+        if not args.dynamic:
+            with torch.no_grad():
+                net.log_std.fill_(float(np.log(0.12)))
     if args.resume:
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
             ck["mode"] != args.mode
+            or ck.get("dynamic", False) != args.dynamic
             or ck["cases"] != cases
             or ck["seed"] != args.seed
             or ck.get("profile") != args.profile
@@ -73,7 +87,7 @@ def train(args):
             adv, ret = gae(r, torch.cat((v, last[None])), done)
             adv = (adv - adv.mean()) / (adv.std() + 1e-6)
             batch = [x.flatten(0, 1) for x in (a, c, u, logp, adv, ret)]
-        lr = 0.0003 * max(0.1, 1 - it / args.iterations)
+        lr = (0.00006 if args.dynamic else 0.0003) * max(0.1, 1 - it / args.iterations)
         optimizer.param_groups[0]["lr"] = lr
         for _ in range(4):
             for ids in torch.randperm(batch[0].shape[0], device=args.device).chunk(4):
@@ -92,6 +106,7 @@ def train(args):
                 raise FloatingPointError("Non-finite PPO loss")
             stats = {
                 "iteration": it,
+                "dynamic": args.dynamic,
                 "reward": r.mean().item(),
                 "failure_rate": fail.float().mean().item(),
                 "resets": done.sum().item(),
@@ -105,6 +120,7 @@ def train(args):
         if it == 1 or it % 100 == 0 or it == args.iterations:
             ck = {
                 "iteration": it,
+                "dynamic": args.dynamic,
                 "policy": net.state_dict(),
                 "optimizer": optimizer.state_dict(),
                 "cases": cases,
@@ -135,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--initial", type=Path)
     parser.add_argument("--nominal-reset", type=float, default=0.0)
     parser.add_argument("--profile", choices=PROFILES, default="mild")
+    parser.add_argument("--dynamic", action="store_true")
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")

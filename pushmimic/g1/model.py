@@ -18,7 +18,7 @@ NQ = 39
 NV = 37
 
 
-def build(mass=10.0, slope=0.0, *, mocap=False):
+def build(mass=10.0, slope=0.0, *, mocap=False, ramp=False):
     root = ET.parse(XML).getroot()
     root.find("compiler").set("meshdir", str(XML.resolve().parent / "meshes"))
     world = root.find("worldbody")
@@ -61,14 +61,38 @@ def build(mass=10.0, slope=0.0, *, mocap=False):
         if joint is None:
             acts.remove(act)
             continue
-        kp, kd = {"leg_motor": (300, 10), "ankle_motor": (105, 4), "arm_motor": (90, 3), "waist_motor": (120, 4)}[
-            joint.get("class")
-        ]
+        kp, kd = {
+            "leg_motor": (300, 10),
+            "ankle_motor": (105, 4),
+            "arm_motor": (90, 3),
+            "waist_motor": (120, 4),
+        }[joint.get("class")]
         act.tag = "position"
         act.set("kp", str(kp))
         act.set("kv", str(kd))
         act.set("forcerange", act.attrib.pop("ctrlrange"))
-    ET.SubElement(world, "geom", name="floor", type="plane", size="0 0 .1", rgba=".3 .34 .39 1")
+    angle = np.deg2rad(slope)
+    if ramp:
+        center = f"{0.1 * np.sin(angle)} 0 {-0.1 * np.cos(angle)}"
+        quat = f"{np.cos(angle / 2)} 0 {-np.sin(angle / 2)} 0"
+        ET.SubElement(
+            world,
+            "geom",
+            name="floor",
+            type="box",
+            size="7 3 .1",
+            pos=center,
+            quat=quat,
+        )
+    else:
+        ET.SubElement(
+            world,
+            "geom",
+            name="floor",
+            type="plane",
+            size="0 0 .1",
+            rgba=".3 .34 .39 1",
+        )
     box = ET.SubElement(world, "body", name="box", pos="1 0 .5")
     ET.SubElement(box, "freejoint")
     ET.SubElement(
@@ -90,12 +114,26 @@ def build(mass=10.0, slope=0.0, *, mocap=False):
         ET.SubElement(sensors, "framepos", objtype="xbody", objname=side + "_ankle_roll_link")
     ET.SubElement(sensors, "framequat", objtype="xbody", objname="torso_link")
     for side in SIDES:
-        ET.SubElement(sensors, "contact", geom1="crate", geom2=side + "_face", data="found", num="1")
+        ET.SubElement(
+            sensors,
+            "contact",
+            geom1="crate",
+            geom2=side + "_face",
+            data="found",
+            num="1",
+        )
     for i, geom in enumerate(world.find("body").iter("geom")):
         if geom.get("contype") == "0" or geom.get("name", "").endswith("_face"):
             continue
         geom.set("name", f"collision_{i}")
-        ET.SubElement(sensors, "contact", geom1="crate", geom2=f"collision_{i}", data="found", num="1")
+        ET.SubElement(
+            sensors,
+            "contact",
+            geom1="crate",
+            geom2=f"collision_{i}",
+            data="found",
+            num="1",
+        )
     if mocap:
         for kind in ("jointpos", "jointvel"):
             for act in acts:
@@ -106,7 +144,7 @@ def build(mass=10.0, slope=0.0, *, mocap=False):
             for kind in ("framepos", "framequat"):
                 ET.SubElement(sensors, kind, objtype="xbody", objname=name)
     m = mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
-    angle = np.deg2rad(slope)
+    angle = 0 if ramp else angle
     m.opt.gravity[:] = [-9.81 * np.sin(angle), 0, -9.81 * np.cos(angle)]
     m.opt.timestep = DT / SUB
     m.opt.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST

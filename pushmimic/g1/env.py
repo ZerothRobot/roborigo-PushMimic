@@ -7,6 +7,7 @@ import mujoco as mj
 import numpy as np
 import torch
 
+from .dynamic import Schedule
 from .mocap import SENSOR_DIM, Estimator, Simulator
 from .model import SUB, Q, V
 from .parallel import simulation
@@ -24,7 +25,11 @@ def dataset(folder, cases, mode):
         with np.load(folder / f"m{m}_s{s}.npz") as file:
             meta = json.loads(str(file["meta"]))
             state = file["state"]
-        if (meta["mass"], meta["slope"]) != (m, s) or state.shape != ref.shape or not np.isfinite(state).all():
+        if (
+            (meta["mass"], meta["slope"]) != (m, s)
+            or state.shape != ref.shape
+            or not np.isfinite(state).all()
+        ):
             raise ValueError(f"Invalid reference: {m}, {s}")
         if (
             meta["forbidden"]
@@ -52,14 +57,25 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, profile="mild", seed=0):
+    def __init__(
+        self,
+        folder,
+        cases,
+        mode,
+        size,
+        device,
+        nominal_reset=0.0,
+        profile="mild",
+        seed=0,
+        dynamic=False,
+    ):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
         assignment = torch.arange(size, device=device) % len(cases)
         self.params = torch.tensor(cases, device=device, dtype=torch.float32)[assignment]
         self.ids = assignment if mode == "distill" else torch.zeros_like(assignment)
-        self.sim, self.gravity = simulation(self.params, device)
+        self.sim, self.gravity = simulation(self.params, device, dynamic)
         m = self.sim.mj_model
         self.torso_id = m.body("torso_link").id
 
@@ -72,7 +88,10 @@ class GridEnv:
         self.up = tensor([0, 0, 1]).expand(size, 3)
         self.qi, self.vi = (torch.as_tensor(x, device=device) for x in (Q, V))
         self.low, self.high = tensor(m.jnt_range[m.actuator_trnid[:, 0]]).T
-        self.kp, self.kd = tensor(m.actuator_gainprm[:, 0]), tensor(-m.actuator_biasprm[:, 2])
+        self.kp, self.kd = (
+            tensor(m.actuator_gainprm[:, 0]),
+            tensor(-m.actuator_biasprm[:, 2]),
+        )
         self.ankles = torch.tensor([4, 5, 10, 11], device=device)
         self.k = torch.zeros_like(self.ids)
         self.prev = torch.zeros((size, 23), device=device)
@@ -80,11 +99,16 @@ class GridEnv:
         self.sensor = Simulator(profile, device, seed)
         self.estimator = Estimator(self.offset)
         self.d = self.sim.data
+        self.dynamic = Schedule(self, cases) if dynamic else None
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):
         start = torch.randint(450, (self.size,), device=self.device)
         self.k = torch.where(mask, start, self.k)
+        if self.dynamic:
+            self.dynamic.reset(self, mask)
+            self.ids = torch.where(self.k >= self.dynamic.event, self.dynamic.goal, self.ids)
+            self.dynamic.apply(self)
         init = self.goals[self.ids, self.k]
         if self.nominal_reset:
             use_nominal = torch.rand((self.size, 1), device=self.device) < self.nominal_reset
@@ -103,14 +127,24 @@ class GridEnv:
         self.sim.forward()
         packet = self.sensor.sample(self.d.sensordata[:, -SENSOR_DIM:], self.gravity, mask)
         self.estimator.update(packet, mask)
+        if self.dynamic:
+            self.dynamic.com = self.d.subtree_com[:, 1, :2].clone()
+            raw = self.estimator.observe(self.prev, self.nominal[self.k], self.qi, self.vi)
+            self.features = self.dynamic.history.update(raw, mask)
 
     def obs(self):
-        actor = self.estimator.observe(self.prev, self.nominal[self.k], self.qi, self.vi)
+        actor = (
+            self.features
+            if self.dynamic
+            else self.estimator.observe(self.prev, self.nominal[self.k], self.qi, self.vi)
+        )
         target = self.goals[self.ids, self.k, 1:]
         critic = torch.cat((actor, self.params * 0.1, target[:, :39], target[:, 39:] * 0.1), 1)
         return actor, critic
 
     def step(self, action):
+        if self.dynamic:
+            self.dynamic.before_step(self)
         self.k += 1
         ctrl = torch.clamp(self.nominal[self.k][:, self.qi + 1] + 0.25 * action, self.low, self.high)
         self.d.ctrl[:] = ctrl
@@ -120,6 +154,8 @@ class GridEnv:
             forbidden |= (self.d.sensordata[:, 18:-SENSOR_DIM] > 0).any(1)
         self.sim.forward()
         value, fail = reward(self, action, ctrl, self.goals[self.ids, self.k], forbidden)
+        if self.dynamic:
+            value += self.dynamic.bonus(self)
         done = fail | (self.k == 450)
         self.prev2, self.prev = self.prev, action
         self.reset(done)
