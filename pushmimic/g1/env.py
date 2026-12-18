@@ -7,9 +7,10 @@ import mujoco as mj
 import numpy as np
 import torch
 
+from .mocap import SENSOR_DIM, Estimator, Simulator
 from .model import SUB, Q, V
 from .parallel import simulation
-from .tracking import observe, relative, reward
+from .tracking import relative, reward
 
 
 def dataset(folder, cases, mode):
@@ -51,7 +52,7 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0):
+    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, profile="mild", seed=0):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
@@ -76,6 +77,8 @@ class GridEnv:
         self.k = torch.zeros_like(self.ids)
         self.prev = torch.zeros((size, 23), device=device)
         self.prev2 = torch.zeros_like(self.prev)
+        self.sensor = Simulator(profile, device, seed)
+        self.estimator = Estimator(self.offset)
         self.d = self.sim.data
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
@@ -97,17 +100,12 @@ class GridEnv:
         self.prev = torch.where(mask, 0.0, self.prev)
         self.prev2 = torch.where(mask, 0.0, self.prev2)
 
+        self.sim.forward()
+        packet = self.sensor.sample(self.d.sensordata[:, -SENSOR_DIM:], self.gravity, mask)
+        self.estimator.update(packet, mask)
+
     def obs(self):
-        actor = observe(
-            self.d.qpos[:],
-            self.d.qvel[:],
-            self.prev,
-            self.nominal[self.k],
-            self.gravity,
-            self.offset,
-            self.qi,
-            self.vi,
-        )
+        actor = self.estimator.observe(self.prev, self.nominal[self.k], self.qi, self.vi)
         target = self.goals[self.ids, self.k, 1:]
         critic = torch.cat((actor, self.params * 0.1, target[:, :39], target[:, 39:] * 0.1), 1)
         return actor, critic
@@ -119,7 +117,7 @@ class GridEnv:
         forbidden = torch.zeros_like(self.k, dtype=torch.bool)
         for _ in range(SUB):
             self.sim.step()
-            forbidden |= (self.d.sensordata[:, 18:] > 0).any(1)
+            forbidden |= (self.d.sensordata[:, 18:-SENSOR_DIM] > 0).any(1)
         self.sim.forward()
         value, fail = reward(self, action, ctrl, self.goals[self.ids, self.k], forbidden)
         done = fail | (self.k == 450)

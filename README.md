@@ -1,5 +1,7 @@
 # PushMimic
 
+> [模拟动捕训练与评估](docs/g1-mocap.md) · 本分支默认启用轻度动捕扰动。下方表格与 GIF 来自原始基准，随附权重用于零样本复测。
+
 [Paper](https://arxiv.org/abs/2611.30077) · [Official project and demos](https://silvery107.github.io/pushmimic/) · [中文](README.zh-CN.md)
 
 This is a **third-party reproduction and extension** of [*PushMimic: Learning Adaptive Humanoid Box Pushing via Dynamic Motion Augmentation and Reference Distillation*](https://arxiv.org/abs/2611.30077) by Yulun Zhuang, Hanyu Zhang, Jingyu Liu, and Yanran Ding (University of Michigan).
@@ -27,7 +29,7 @@ To use an existing model, export `G1_XML` with the absolute path to a compatible
 ```bash
 source env.sh
 python -m unittest discover -s tests -v
-python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv --require-success
+python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv
 ```
 
 The checkpoint comes from seed 0 after 10,000 distillation updates and 2,400 mixed-reset updates. The grid covers 5–15 kg in 1 kg steps and 0–15° in 1° steps. To replay one case, add `--case 10 5` and use a separate output filename.

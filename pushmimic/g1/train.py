@@ -15,6 +15,7 @@ import torch
 
 from ..ppo import ActorCritic, gae, losses
 from .env import GridEnv
+from .mocap import PROFILES
 
 
 def train(args):
@@ -26,7 +27,9 @@ def train(args):
         cases = [tuple(pair) for pair in json.loads(args.cases.read_text())]
     if not cases or len(cases) > args.worlds:
         raise ValueError("At least one world per condition is required")
-    env = GridEnv(args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset)
+    env = GridEnv(
+        args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.profile, args.seed
+    )
     net = ActorCritic(142, 220, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
@@ -45,6 +48,7 @@ def train(args):
             ck["mode"] != args.mode
             or ck["cases"] != cases
             or ck["seed"] != args.seed
+            or ck.get("profile") != args.profile
             or ck.get("nominal_reset", 0.0) != args.nominal_reset
         ):
             raise ValueError("Checkpoint mismatch")
@@ -86,28 +90,29 @@ def train(args):
         if it == 1 or it % 10 == 0 or it == args.iterations:
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite PPO loss")
-            stats = dict(
-                iteration=it,
-                reward=r.mean().item(),
-                failure_rate=fail.float().mean().item(),
-                resets=done.sum().item(),
-                critic_loss=vf.item(),
-                std=net.log_std.exp().mean().item(),
-                seconds=time.monotonic() - clock,
-            )
+            stats = {
+                "iteration": it,
+                "reward": r.mean().item(),
+                "failure_rate": fail.float().mean().item(),
+                "resets": done.sum().item(),
+                "critic_loss": vf.item(),
+                "std": net.log_std.exp().mean().item(),
+                "seconds": time.monotonic() - clock,
+            }
             with (args.output / "train.jsonl").open("a") as log:
                 print(json.dumps(stats), file=log)
             print(json.dumps(stats), flush=True)
         if it == 1 or it % 100 == 0 or it == args.iterations:
-            ck = dict(
-                iteration=it,
-                policy=net.state_dict(),
-                optimizer=optimizer.state_dict(),
-                cases=cases,
-                mode=args.mode,
-                seed=args.seed,
-                nominal_reset=args.nominal_reset,
-            )
+            ck = {
+                "iteration": it,
+                "policy": net.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "cases": cases,
+                "mode": args.mode,
+                "seed": args.seed,
+                "profile": args.profile,
+                "nominal_reset": args.nominal_reset,
+            }
             tmp = args.output / "saving.pt"
             torch.save(ck, tmp)
             tmp.replace(args.output / "latest.pt")
@@ -129,6 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--initial", type=Path)
     parser.add_argument("--nominal-reset", type=float, default=0.0)
+    parser.add_argument("--profile", choices=PROFILES, default="mild")
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")

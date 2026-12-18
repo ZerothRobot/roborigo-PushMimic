@@ -1,5 +1,7 @@
 # PushMimic
 
+> [模拟动捕训练与评估](docs/g1-mocap.md) · 本分支默认启用轻度动捕扰动。下方表格与 GIF 来自原始基准，随附权重用于零样本复测。
+
 [原论文](https://arxiv.org/abs/2611.30077) · [官方项目与演示](https://silvery107.github.io/pushmimic/) · [English](README.md)
 
 本项目是密歇根大学 Yulun Zhuang、Hanyu Zhang、Jingyu Liu 和 Yanran Ding 所著论文 [*PushMimic: Learning Adaptive Humanoid Box Pushing via Dynamic Motion Augmentation and Reference Distillation*](https://arxiv.org/abs/2611.30077) 的**第三方复现与改进实验**。
@@ -27,7 +29,7 @@ bash setup.sh
 ```bash
 source env.sh
 python -m unittest discover -s tests -v
-python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv --require-success
+python -m pushmimic.g1.evaluate examples/g1 examples/g1/mixed.pt --output runs/demo/grid.csv
 ```
 
 随附权重来自种子 0，完成了 10000 次蒸馏训练和 2400 次混合重置训练。质量为 5 至 15 kg，间隔 1 kg，坡度为 0 至 15°，间隔 1°。单独测试 10 kg、5° 时，在评估命令中追加 `--case 10 5` 并另设输出文件名。

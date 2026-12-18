@@ -9,9 +9,10 @@ import torch
 
 from pushmimic.g1.evaluate import force
 from pushmimic.g1.metrics import threshold
+from pushmimic.g1.mocap import SENSOR_DIM, Estimator, Simulator
 from pushmimic.g1.model import Q, V, build
 from pushmimic.g1.reference import features, nominal
-from pushmimic.g1.tracking import observe, rotate, torso
+from pushmimic.g1.tracking import rotate, torso
 from pushmimic.ppo import ActorCritic
 
 
@@ -61,18 +62,65 @@ class G1(unittest.TestCase):
             atol=1e-7,
         )
 
+    def readings(self):
+        model = build(mocap=True)
+        d = mj.MjData(model)
+        d.qpos[:] = self.ref[0, 1:40]
+        d.qvel[:] = self.ref[0, 40:]
+        mj.mj_forward(model, d)
+        data = d.sensordata[-SENSOR_DIM:]
+        np.testing.assert_allclose(data[:23], d.qpos[Q])
+        np.testing.assert_allclose(data[23:46], d.qvel[V])
+        np.testing.assert_allclose(data[53:56], d.body("torso_link").xpos)
+        np.testing.assert_allclose(data[60:63], d.body("box").xpos)
+        return torch.tensor(data, dtype=torch.float32).repeat(2, 1)
+
+    def test_delay_and_reset(self):
+        sim = Simulator("mild", "cpu", 7)
+        sim.loss = 0
+        data = self.readings()
+        g = torch.tensor([[0.0, 0.0, -9.81]]).expand(2, 3)
+        reset = torch.ones(2, 1, dtype=torch.bool)
+        first = sim.sample(data, g, reset)
+        data[:, 60] += 1
+        reset[0] = False
+        second = sim.sample(data, g, reset)
+        torch.testing.assert_close(first.poses[0], second.poses[0])
+        self.assertGreater((second.poses - first.poses)[1, 7].item(), 0.95)
+
+    def test_dropout_and_velocity(self):
+        data = self.readings()
+        sim = Simulator("clean", "cpu", 3)
+        estimator = Estimator(torch.zeros(2, 3))
+        reset = torch.ones(2, 1, dtype=torch.bool)
+        g = torch.tensor([[0.0, 0.0, -9.81]]).expand(2, 3)
+        estimator.update(sim.sample(data, g, reset), reset)
+        reset.fill_(False)
+        sim.loss = 1
+        data[:, 60] += 0.04
+        estimator.update(sim.sample(data, g, reset), reset)
+        self.assertEqual(estimator.speed.abs().max().item(), 0)
+        sim.loss = 0
+        reset[1] = True
+        data[:, 63:67] *= -1
+        estimator.update(sim.sample(data, g, reset), reset)
+        self.assertAlmostEqual(estimator.speed[0, 3].item(), 0.45, places=5)
+        self.assertEqual(estimator.speed[1].abs().max().item(), 0)
+        self.assertLess(estimator.speed[:, 6:].abs().max().item(), 1e-5)
+
     def test_asymmetry(self):
         ref = torch.tensor(self.ref[:2], dtype=torch.float32)
-        obs = observe(
-            ref[:, 1:40],
-            ref[:, 40:],
-            torch.zeros(2, 23),
-            ref,
-            torch.zeros(2, 3),
-            torch.zeros(2, 3),
-            torch.tensor(Q),
-            torch.tensor(V),
+        reset = torch.ones(2, 1, dtype=torch.bool)
+        sim = Simulator("strong", "cpu", 4)
+        estimator = Estimator(torch.zeros(2, 3))
+        estimator.update(
+            sim.sample(self.readings(), torch.tensor([[0.0, 0.0, -9.81]]).expand(2, 3), reset), reset
         )
+        args = torch.zeros(2, 23), ref, torch.tensor(Q), torch.tensor(V)
+        obs = estimator.observe(*args)
+        ref[:, 33:40] = ref[:, 71:] = float("nan")
+        torch.testing.assert_close(obs, estimator.observe(*args))
+        self.assertEqual(obs.shape, (2, 142))
         net = ActorCritic(142, 220, 23)
         first, _ = net(obs, torch.randn(2, 220))
         other, _ = net(obs, torch.randn(2, 220))

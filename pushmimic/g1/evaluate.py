@@ -15,8 +15,8 @@ import torch
 from mujoco.rollout import Rollout
 
 from ..ppo import ActorCritic
+from .mocap import PROFILES, SENSOR_DIM, Estimator, Simulator
 from .model import DT, SUB, Q, V, build
-from .tracking import observe
 
 
 def pitch(quat):
@@ -31,7 +31,16 @@ def force(mass, slope):
 
 @torch.inference_mode()
 def evaluate(
-    folder, checkpoint, cases, output, threads=6, switches=False, save_states=False, augmented_start=False
+    folder,
+    checkpoint,
+    cases,
+    output,
+    threads=6,
+    switches=False,
+    save_states=False,
+    augmented_start=False,
+    profile="mild",
+    sensor_seed=0,
 ):
     torch.set_num_threads(1)
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -43,7 +52,14 @@ def evaluate(
     # 分批加载网格，限制原生模型占用的内存。
     for offset in range(0, len(cases), 16):
         stats, state, pitch_log = rollout(
-            net, nominal, cases[offset : offset + 16], threads, switches, folder if augmented_start else None
+            net,
+            nominal,
+            cases[offset : offset + 16],
+            threads,
+            switches,
+            folder if augmented_start else None,
+            profile,
+            sensor_seed + offset,
         )
         rows.extend(stats)
         if save_states:
@@ -65,7 +81,7 @@ def evaluate(
     return rows
 
 
-def rollout(net, nominal, cases, threads, switches, start_folder=None):
+def rollout(net, nominal, cases, threads, switches, start_folder=None, profile="mild", sensor_seed=0):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
     initial = nominal[0].double().numpy()
@@ -77,7 +93,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     previous = torch.zeros(n, 23)
     if switches:
         assert cases == [(15, 15), (15, 15)]
-    models = [build(m, s) for m, s in cases]
+    models = [build(m, s, mocap=True) for m, s in cases]
     model = models[0]
     lo, hi = model.jnt_range[model.actuator_trnid[:, 0]].T
     offset = torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3)
@@ -85,6 +101,9 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     pool = Rollout(nthread=threads)
     data = [mj.MjData(model) for _ in range(threads)]
     gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
+    simulator = Simulator(profile, "cpu", sensor_seed)
+    estimator = Estimator(offset)
+    readings = np.empty((n, SENSOR_DIM), dtype=np.float32)
     alive = np.ones(n, bool)
     forbidden = np.zeros(n, bool)
     contacts = np.zeros(n)
@@ -95,18 +114,19 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
     fmin, fmax = model.actuator_forcerange.T
     for k in range(450):
         if switches and k == 225:
-            models = [build(5, 15), build(15, 0)]
+            models = [build(5, 15, mocap=True), build(15, 0, mocap=True)]
             gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
-        obs = observe(
-            torch.tensor(states[:, 1:40], dtype=torch.float32),
-            torch.tensor(states[:, 40:], dtype=torch.float32),
-            previous,
-            nominal[k].expand(n, -1),
-            gravity,
-            offset,
-            qi,
-            vi,
-        )
+        for i, m in enumerate(models):
+            d = data[0]
+            mj.mj_setState(m, d, states[i], mj.mjtState.mjSTATE_FULLPHYSICS)
+            mj.mj_fwdPosition(m, d)
+            mj.mj_sensorPos(m, d)
+            mj.mj_fwdVelocity(m, d)
+            mj.mj_sensorVel(m, d)
+            readings[i] = d.sensordata[-SENSOR_DIM:]
+        reset = torch.full((n, 1), k == 0)
+        estimator.update(simulator.sample(torch.from_numpy(readings), gravity, reset), reset)
+        obs = estimator.observe(previous, nominal[k].expand(n, -1), qi, vi)
         previous = net.actor(obs)
         ctrl = np.clip(nominal[k + 1, qi + 1].numpy() + 0.25 * previous.numpy(), lo, hi)
         trajectory, sensors = pool.rollout(models, data, states, np.repeat(ctrl[:, None], SUB, 1))
@@ -116,7 +136,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
         states = trajectory[:, -1].copy()
         pitches.append(pitch(sensors[:, -1, 12:16]))
         contacts += (sensors[:, :, 16:18] > 0).any(1).all(1)
-        forbidden |= (sensors[:, :, 18:] > 0).any((1, 2))
+        forbidden |= (sensors[:, :, 18:-SENSOR_DIM] > 0).any((1, 2))
         alive &= states[:, 3] > 0.43
         frames.append(states)
     frames = np.stack(frames)
@@ -132,25 +152,27 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None):
                 states[i, 33] - frames[225, i, 33]
             )
         rows.append(
-            dict(
-                mass=mass,
-                slope=slope,
-                force=f,
-                distance=dist,
-                error=err,
-                success=int(err <= 0.1),
-                valid_success=int(err <= 0.1 and alive[i] and not forbidden[i]),
-                fallen=int(not alive[i]),
-                forbidden=int(forbidden[i]),
-                bimanual=contacts[i] / 450,
-                pitch=pitches[:, i].mean(),
-                first_pitch=pitches[:225, i].mean(),
-                last_pitch=pitches[225:, i].mean(),
-                arm_cost=energy[i, 13:].sum() / work if work > 0 else np.nan,
-                cost=energy[i].sum() / work if work > 0 else np.nan,
-                start="nominal" if start_folder is None else "augmented",
-                switch=["mass", "slope"][i] if switches else "none",
-            )
+            {
+                "profile": profile,
+                "sensor_seed": sensor_seed,
+                "mass": mass,
+                "slope": slope,
+                "force": f,
+                "distance": dist,
+                "error": err,
+                "success": int(err <= 0.1),
+                "valid_success": int(err <= 0.1 and alive[i] and not forbidden[i]),
+                "fallen": int(not alive[i]),
+                "forbidden": int(forbidden[i]),
+                "bimanual": contacts[i] / 450,
+                "pitch": pitches[:, i].mean(),
+                "first_pitch": pitches[:225, i].mean(),
+                "last_pitch": pitches[225:, i].mean(),
+                "arm_cost": energy[i, 13:].sum() / work if work > 0 else np.nan,
+                "cost": energy[i].sum() / work if work > 0 else np.nan,
+                "start": "nominal" if start_folder is None else "augmented",
+                "switch": ["mass", "slope"][i] if switches else "none",
+            }
         )
     return rows, frames, pitches
 
@@ -167,6 +189,8 @@ if __name__ == "__main__":
     p.add_argument("--augmented-start", action="store_true")
     p.add_argument("--save-states", action="store_true")
     p.add_argument("--threads", default=6, type=int)
+    p.add_argument("--profile", choices=PROFILES, default="mild")
+    p.add_argument("--sensor-seed", type=int, default=0)
     args = p.parse_args()
     grid = [(15, 15)] * 2 if args.switches else list(product(range(5, 16), range(16)))
     if args.case:
@@ -188,6 +212,8 @@ if __name__ == "__main__":
         args.switches,
         args.save_states,
         args.augmented_start,
+        args.profile,
+        args.sensor_seed,
     )
     if args.require_success and not all(row["valid_success"] for row in rows):
         raise SystemExit("Evaluation failed: endpoint, fall or contact check.")
