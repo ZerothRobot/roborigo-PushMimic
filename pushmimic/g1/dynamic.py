@@ -9,7 +9,12 @@ EXTRA = 25
 
 
 class History:
-    def __init__(self):
+    def __init__(self, mode="dual"):
+        self.motion_alpha, self.resistance_alpha = {
+            "dual": (0.55, 0.05),
+            "fast": (0.55, 0.55),
+            "slow": (0.05, 0.05),
+        }[mode]
         self.fast = self.slow = None
 
     def update(self, x, reset):
@@ -17,8 +22,8 @@ class History:
         resistance = torch.cat((x[:, 78:81], x[:, 84:87], x[:, 13:23] - x[:, 103:113]), 1)
         if self.fast is None:
             self.fast, self.slow = motion, resistance
-        self.fast = torch.where(reset, motion, self.fast.lerp(motion, 0.55))
-        self.slow = torch.where(reset, resistance, self.slow.lerp(resistance, 0.05))
+        self.fast = torch.where(reset, motion, self.fast.lerp(motion, self.motion_alpha))
+        self.slow = torch.where(reset, resistance, self.slow.lerp(resistance, self.resistance_alpha))
         return torch.cat((x, motion - self.fast, self.slow), 1)
 
 

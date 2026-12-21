@@ -45,7 +45,10 @@ def evaluate(
     sensor_seed=0,
     ramp=False,
     friction=False,
+    event_frame=225,
 ):
+    if not 1 <= event_frame < 450:
+        raise ValueError("Invalid switch time")
     torch.set_num_threads(1)
     ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
     policy = ck.get("policy", ck)
@@ -70,6 +73,8 @@ def evaluate(
             sensor_seed + offset,
             ramp,
             friction,
+            event_frame,
+            ck.get("history", "dual"),
         )
         rows.extend(stats)
         if save_states:
@@ -102,6 +107,8 @@ def rollout(
     sensor_seed=0,
     ramp=False,
     friction=False,
+    event_frame=225,
+    history_mode="dual",
 ):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
@@ -115,7 +122,7 @@ def rollout(
     if switches or friction:
         assert cases == [(15, 15), (15, 15)]
     models = [build(m, s, mocap=True, ramp=ramp) for m, s in cases]
-    history = History() if net.actor[0].in_features > 142 else None
+    history = History(history_mode) if net.actor[0].in_features > 142 else None
     angle = np.deg2rad([s for _, s in cases])
     if ramp:
         states = transform(states, -angle)
@@ -142,10 +149,10 @@ def rollout(
     if ramp:
         frames[0] = transform(states, angle)
     for k in range(450):
-        if friction and k == 225:
+        if friction and k == event_frame:
             for m, mu in zip(models, (0.32, 0.68)):
                 m.geom("crate").friction[0] = mu
-        if switches and k == 225:
+        if switches and k == event_frame:
             models = [build(5, 15, mocap=True), build(15, 0, mocap=True)]
             gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
         for i, m in enumerate(models):
@@ -192,13 +199,13 @@ def rollout(
         f = force(mass, slope)
         work = f * dist
         if switches:
-            work = f * (frames[225, i, 33] - frames[0, i, 33]) + force(*[(5, 15), (15, 0)][i]) * (
-                states[i, 33] - frames[225, i, 33]
+            work = f * (frames[event_frame, i, 33] - frames[0, i, 33]) + force(*[(5, 15), (15, 0)][i]) * (
+                states[i, 33] - frames[event_frame, i, 33]
             )
         if friction:
             mu = (0.32, 0.68)[i]
             new_force = f + mass * 9.81 * (mu - 0.5) * np.cos(angle[i])
-            work = f * dist + (new_force - f) * (states[i, 33] - frames[225, i, 33])
+            work = f * dist + (new_force - f) * (states[i, 33] - frames[event_frame, i, 33])
         rows.append(
             {
                 "profile": profile,
@@ -214,11 +221,12 @@ def rollout(
                 "forbidden": int(forbidden[i]),
                 "bimanual": contacts[i] / 450,
                 "pitch": pitches[:, i].mean(),
-                "first_pitch": pitches[:225, i].mean(),
-                "last_pitch": pitches[225:, i].mean(),
+                "first_pitch": pitches[:event_frame, i].mean(),
+                "last_pitch": pitches[event_frame:, i].mean(),
                 "arm_cost": energy[i, 13:].sum() / work if work > 0 else np.nan,
                 "cost": energy[i].sum() / work if work > 0 else np.nan,
                 "start": "nominal" if start_folder is None else "augmented",
+                "event_frame": event_frame if switches or friction else 0,
                 "switch": ["mass", "slope"][i]
                 if switches
                 else (["mu0.32", "mu0.68"][i] if friction else "none"),

@@ -32,6 +32,8 @@ def train(args):
         raise ValueError("Dynamic training requires the full distill grid")
     if args.anchor and not args.dynamic:
         raise ValueError("Anchor requires dynamic training")
+    if (args.history != "dual" and not args.dynamic) or (args.anchor_weight != 40 and not args.anchor):
+        raise ValueError("Invalid ablation configuration")
     anchor = None
     if args.anchor:
         ref = torch.load(args.anchor, map_location=args.device, weights_only=True)
@@ -50,6 +52,7 @@ def train(args):
         args.seed,
         args.dynamic,
         args.anchor is not None,
+        args.history,
     )
     extra = EXTRA if args.dynamic else 0
     net = ActorCritic(142 + extra, 220 + extra, 23).to(args.device)
@@ -71,6 +74,8 @@ def train(args):
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
             ck["mode"] != args.mode
+            or ck.get("history", "dual") != args.history
+            or ck.get("anchor_weight", 40) != args.anchor_weight
             or ck.get("refine", False) != bool(anchor)
             or ck.get("dynamic", False) != args.dynamic
             or ck["cases"] != cases
@@ -120,7 +125,7 @@ def train(args):
                 loss = pi + vf - 0.001 * entropy
                 if anchor:
                     imitation = (dist.mean - labels[ids]).square().mean(1)
-                    loss += 40 * (imitation * mask[ids]).mean()
+                    loss += args.anchor_weight * (imitation * mask[ids]).mean()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -134,6 +139,8 @@ def train(args):
                 "iteration": it,
                 "dynamic": args.dynamic,
                 "refine": bool(anchor),
+                "history": args.history,
+                "anchor_weight": args.anchor_weight,
                 "reward": r.mean().item(),
                 "failure_rate": fail.float().mean().item(),
                 "resets": done.sum().item(),
@@ -149,6 +156,8 @@ def train(args):
                 "iteration": it,
                 "dynamic": args.dynamic,
                 "refine": bool(anchor),
+                "history": args.history,
+                "anchor_weight": args.anchor_weight,
                 "policy": net.state_dict(),
                 "optimizer": optimizer.state_dict(),
                 "cases": cases,
@@ -161,7 +170,9 @@ def train(args):
             torch.save(ck, tmp)
             tmp.replace(args.output / "latest.pt")
             if it % (400 if anchor else 1000) == 0 or it == args.iterations:
-                torch.save(net.state_dict(), args.output / f"policy_{it}.pt")
+                torch.save(
+                    ck if args.history != "dual" else net.state_dict(), args.output / f"policy_{it}.pt"
+                )
 
 
 if __name__ == "__main__":
@@ -181,6 +192,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=PROFILES, default="mild")
     parser.add_argument("--anchor", type=Path)
     parser.add_argument("--dynamic", action="store_true")
+    parser.add_argument("--history", choices=["dual", "fast", "slow"], default="dual")
+    parser.add_argument("--anchor-weight", type=float, choices=[0, 40], default=40)
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")
