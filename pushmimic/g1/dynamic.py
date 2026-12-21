@@ -82,7 +82,9 @@ class Schedule:
         angle = torch.deg2rad(slope)
         e.gravity[:, 0] = -9.81 * angle.sin()
         e.gravity[:, 2] = -9.81 * angle.cos()
-        e.sim.model.geom_friction[:, self.crate, 0] = torch.where(e.k >= self.event, self.mu, 0.5)
+        e.sim.model.geom_friction[:, self.crate, 0] = (
+            0.5 if e.fixed_conditions else torch.where(e.k >= self.event, self.mu, 0.5)
+        )
 
     def before_step(self, e):
         e.d.xfrc_applied[:, -1, 0] = torch.where(

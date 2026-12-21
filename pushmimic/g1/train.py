@@ -31,14 +31,29 @@ def train(args):
         raise ValueError("At least one world per condition is required")
     if args.dynamic and (args.mode != "distill" or args.cases or not args.teacher):
         raise ValueError("Dynamic student requires full grid and teacher")
+    if args.conditions and (not args.dynamic or not args.initial):
+        raise ValueError("Paired experiments require dynamic schedule and initial student")
     env = GridEnv(
-        args.data, cases, args.mode, args.worlds, args.device, args.nominal_reset, args.seed, args.dynamic
+        args.data,
+        cases,
+        args.mode,
+        args.worlds,
+        args.device,
+        args.nominal_reset,
+        args.seed,
+        args.dynamic,
+        args.conditions == "fixed",
     )
     net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
     torch.nn.init.zeros_(net.actor[-1].bias)
-    teacher = Teacher(args.teacher, env, args.seed) if args.teacher else None
-    if args.dynamic and teacher.history is None:
+    # 教师网络宽度不同，隔离其构造对学生动作采样随机数的影响。
+    if args.conditions:
+        with torch.random.fork_rng(devices=[]):
+            teacher = Teacher(args.teacher, env, args.seed)
+    else:
+        teacher = Teacher(args.teacher, env, args.seed) if args.teacher else None
+    if args.dynamic and not args.conditions and teacher.history is None:
         raise ValueError("Dynamic teacher required")
     teacher_hash = hashlib.sha256(args.teacher.read_bytes()).hexdigest() if teacher else None
     if teacher and not args.initial and not args.resume:
@@ -57,6 +72,7 @@ def train(args):
         ck = torch.load(args.output / "latest.pt", map_location=args.device, weights_only=True)
         if (
             ck.get("teacher_hash") != teacher_hash
+            or ck.get("conditions") != args.conditions
             or ck.get("dynamic", False) != args.dynamic
             or ck["mode"] != args.mode
             or ck["cases"] != cases
@@ -113,6 +129,7 @@ def train(args):
                 "vision_valid": a[:, :, -2].mean().item(),
                 "iteration": it,
                 "dynamic": args.dynamic,
+                "conditions": args.conditions,
                 "reward": r.mean().item(),
                 "failure_rate": fail.float().mean().item(),
                 "resets": done.sum().item(),
@@ -127,6 +144,7 @@ def train(args):
             ck = {
                 "iteration": it,
                 "dynamic": args.dynamic,
+                "conditions": args.conditions,
                 "policy": net.state_dict(),
                 "teacher_hash": teacher_hash,
                 "optimizer": optimizer.state_dict(),
@@ -159,6 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("--dynamic", action="store_true")
     parser.add_argument("--teacher", type=Path)
     parser.add_argument("--teacher-weight", type=float, default=80.0)
+    parser.add_argument("--conditions", choices=["fixed", "dynamic"])
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")

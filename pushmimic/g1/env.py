@@ -59,7 +59,18 @@ def link_frames(model, frames, device, torso_id):
 
 
 class GridEnv:
-    def __init__(self, folder, cases, mode, size, device, nominal_reset=0.0, seed=0, dynamic=False):
+    def __init__(
+        self,
+        folder,
+        cases,
+        mode,
+        size,
+        device,
+        nominal_reset=0.0,
+        seed=0,
+        dynamic=False,
+        fixed_conditions=False,
+    ):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
         nominal, targets = dataset(folder, cases, mode)
@@ -88,6 +99,7 @@ class GridEnv:
         self.prev2 = torch.zeros_like(self.prev)
         self.d = self.sim.data
         self.dynamic = Refine(self, cases) if dynamic else None
+        self.fixed_conditions = fixed_conditions
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):
@@ -95,7 +107,8 @@ class GridEnv:
         self.k = torch.where(mask, start, self.k)
         if self.dynamic:
             self.dynamic.reset(self, mask)
-            self.ids = torch.where(self.k >= self.dynamic.event, self.dynamic.goal, self.ids)
+            if not self.fixed_conditions:
+                self.ids = torch.where(self.k >= self.dynamic.event, self.dynamic.goal, self.ids)
             self.dynamic.apply(self)
         init = self.goals[self.ids, self.k]
         if self.nominal_reset:
