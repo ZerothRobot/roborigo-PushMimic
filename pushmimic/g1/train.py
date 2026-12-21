@@ -53,6 +53,7 @@ def train(args):
         args.dynamic,
         args.anchor is not None,
         args.history,
+        args.omit,
     )
     extra = EXTRA if args.dynamic else 0
     net = ActorCritic(142 + extra, 220 + extra, 23).to(args.device)
@@ -77,6 +78,7 @@ def train(args):
             or ck.get("history", "dual") != args.history
             or ck.get("anchor_weight", 40) != args.anchor_weight
             or ck.get("refine", False) != bool(anchor)
+            or ck.get("omit", "none") != args.omit
             or ck.get("dynamic", False) != args.dynamic
             or ck["cases"] != cases
             or ck["seed"] != args.seed
@@ -137,6 +139,8 @@ def train(args):
                 raise FloatingPointError("Non-finite PPO loss")
             stats = {
                 "iteration": it,
+                "omit": args.omit,
+                "samples": it * args.worlds * args.horizon,
                 "dynamic": args.dynamic,
                 "refine": bool(anchor),
                 "history": args.history,
@@ -154,6 +158,8 @@ def train(args):
         if it == 1 or it % 100 == 0 or it == args.iterations:
             ck = {
                 "iteration": it,
+                "omit": args.omit,
+                "samples": it * args.worlds * args.horizon,
                 "dynamic": args.dynamic,
                 "refine": bool(anchor),
                 "history": args.history,
@@ -194,6 +200,9 @@ if __name__ == "__main__":
     parser.add_argument("--dynamic", action="store_true")
     parser.add_argument("--history", choices=["dual", "fast", "slow"], default="dual")
     parser.add_argument("--anchor-weight", type=float, choices=[0, 40], default=40)
+    parser.add_argument(
+        "--omit", choices=["none", "capture", "stability", "terminal", "curriculum"], default="none"
+    )
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")

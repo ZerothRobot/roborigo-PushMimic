@@ -104,4 +104,5 @@ class Schedule:
         both = (e.d.sensordata[:, 16:18] > 0).all(1)
         recovering = (e.k >= self.event) & (e.k < self.event + 50)
         e.d.xfrc_applied[:, -1, 0] = 0
-        return DT * (0.5 * placement + (0.25 + recovering.float()) * both)
+        capture = 0.0 if getattr(self, "omit", "none") == "capture" else 0.5
+        return DT * (capture * placement + (0.25 + recovering.float()) * both)

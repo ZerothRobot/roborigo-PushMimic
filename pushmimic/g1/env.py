@@ -71,6 +71,7 @@ class GridEnv:
         dynamic=False,
         refine=False,
         history="dual",
+        omit="none",
     ):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
@@ -105,6 +106,8 @@ class GridEnv:
         self.dynamic = (Refine if refine else Schedule)(self, cases) if dynamic else None
         if dynamic:
             self.dynamic.history = History(history)
+        if self.dynamic:
+            self.dynamic.omit = omit
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):

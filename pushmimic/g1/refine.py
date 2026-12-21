@@ -9,6 +9,7 @@ from .model import DT
 
 class Refine(Schedule):
     progress = 0.0
+    omit = "none"
 
     def reset(self, e, mask):
         r, a, b, c, d, f = torch.rand((6, e.size), device=e.device)
@@ -26,7 +27,7 @@ class Refine(Schedule):
         hard_time = torch.where(d < 0.5, 225, 165 + ((d - 0.5) * 240).long())
         event = torch.where(fixed, 451, torch.where(hard, hard_time, random_time))
         self.event = torch.where(mask, event, self.event)
-        limit = 0.57 + 0.11 * min(self.progress * 3, 1.0)
+        limit = 0.68 if self.omit == "curriculum" else 0.57 + 0.11 * min(self.progress * 3, 1.0)
         high = torch.where(f < 0.5, limit, limit - (f - 0.5) * 0.12)
         mu = torch.where(friction, high, torch.where(unload, 0.5, 0.32 + 0.36 * f))
         self.mu = torch.where(mask, mu, self.mu)
@@ -41,4 +42,6 @@ class Refine(Schedule):
         tilt = q[:, 36:38].square().sum(1)
         speed = e.d.qvel[:, 31] - e.nominal[e.k, 71]
         stable = torch.exp(-tilt / 0.003) * torch.exp(-speed.square() / 0.09)
-        return base + DT * ((0.4 + 2.5 * (e.k > 375)) * precision + 1.5 * high * stable)
+        terminal = 0.0 if self.omit == "terminal" else 2.5
+        stability = 0.0 if self.omit == "stability" else 1.5
+        return base + DT * ((0.4 + terminal * (e.k > 375)) * precision + stability * high * stable)
