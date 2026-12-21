@@ -14,6 +14,8 @@ from .evaluate import evaluate
 
 LEVELS = ("dynamic", "static"), ("dynamic", "fixed")
 TIMES = (225, 150, 185, 265, 300)
+REMOVALS = ("curriculum", "capture", "stability", "terminal", "gate", "plane")
+GROUPS = list(product(*LEVELS)) + [("no", key) for key in REMOVALS]
 METRICS = ("valid_pct", "fall_pct", "error_cm")
 
 
@@ -69,6 +71,8 @@ def benchmark(job, checkpoint):
 
 def contrasts():
     a, b = LEVELS
+    for key in REMOVALS:
+        yield f"full-minus-{key}", [(a[0], b[0], 1), ("no", key, -1)]
     for alt in a[1:]:
         for y in b:
             yield f"{a[0]}-{alt}@{y}", [(a[0], y, 1), (alt, y, -1)]
@@ -83,7 +87,7 @@ def contrasts():
 def report(root):
     data = {}
     rows = []
-    for x, y in product(*LEVELS):
+    for x, y in GROUPS:
         for f in sorted((root / f"{x}-{y}").glob("*/metrics.csv")):
             seed = int(f.parent.name)
             with f.open() as stream:

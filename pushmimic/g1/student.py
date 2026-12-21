@@ -33,7 +33,8 @@ def axes_quat(x, z):
 
 
 class Student:
-    def __init__(self, offset):
+    def __init__(self, offset, omit="none"):
+        self.omit = omit
         self.offset = offset
         self.prior = offset.new_tensor([[0.88, 0.0, 0.0]]).expand_as(offset)
         self.age = torch.full_like(offset[:, :1], 10.0)
@@ -61,7 +62,12 @@ class Student:
 
         pose, valid = triangulate(packet.pixels)
         center, front, up = pose.split(3, 1)
-        normal, dist, plane = fit_plane(packet.depth_points)
+        if self.omit == "plane":
+            normal = torch.zeros_like(front)
+            dist = torch.zeros_like(self.age)
+            plane = torch.zeros_like(self.age, dtype=torch.bool)
+        else:
+            normal, dist, plane = fit_plane(packet.depth_points)
         self.plane_valid = plane
         consistent = ((front * normal).sum(1, True) > 0.95) & (
             ((center * normal).sum(1, True) - dist - 0.45).abs() < 0.08
@@ -78,8 +84,10 @@ class Student:
         age = torch.where(mask, 10.0, self.age)
         tracked = age < 10
         elapsed = (age + 1) * 0.02
-        self.fresh = (packet.valid & valid)[:, None] & (~plane | consistent)
-        self.fresh &= ~tracked | ((measured - self.box).norm(dim=1, keepdim=True) < 0.15 + elapsed)
+        self.fresh = (packet.valid & valid)[:, None]
+        if self.omit != "gate":
+            self.fresh &= ~plane | consistent
+            self.fresh &= ~tracked | ((measured - self.box).norm(dim=1, keepdim=True) < 0.15 + elapsed)
         angular = rotvec(multiply(quat, inverse(self.quat)))
         delta = torch.cat((measured - self.box, angular), 1) / elapsed
         updated = self.rate.lerp(delta.clamp(-4.0, 4.0), 0.3)
@@ -96,11 +104,26 @@ class Student:
         inv = inverse(self.r)
         v, w = self.rate.chunk(2, 1)
         box = self.box + v * self.age * 0.02
-        return torch.cat((
-            self.packet.joints, self.packet.rates * 0.1, rotate(inverse(self.base), self.velocity),
-            self.packet.gyro * 0.25, self.packet.down, previous,
-            rotate(inv, box - self.p), rotvec(multiply(inv, self.quat)), rotate(inv, v), rotate(inv, w),
-            nominal[:, 1 + qi], nominal[:, 40 + vi] * 0.1,
-            rotate(inv, ref_p - self.p), rotvec(multiply(inv, ref_r)),
-            self.history * 0.2, self.plane_valid.float(), self.fresh.float(), self.age / 10,
-        ), 1)
+        return torch.cat(
+            (
+                self.packet.joints,
+                self.packet.rates * 0.1,
+                rotate(inverse(self.base), self.velocity),
+                self.packet.gyro * 0.25,
+                self.packet.down,
+                previous,
+                rotate(inv, box - self.p),
+                rotvec(multiply(inv, self.quat)),
+                rotate(inv, v),
+                rotate(inv, w),
+                nominal[:, 1 + qi],
+                nominal[:, 40 + vi] * 0.1,
+                rotate(inv, ref_p - self.p),
+                rotvec(multiply(inv, ref_r)),
+                self.history * 0.2,
+                self.plane_valid.float(),
+                self.fresh.float(),
+                self.age / 10,
+            ),
+            1,
+        )

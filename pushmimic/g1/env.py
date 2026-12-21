@@ -70,6 +70,7 @@ class GridEnv:
         seed=0,
         dynamic=False,
         fixed_conditions=False,
+        omit="none",
     ):
         self.nominal_reset = nominal_reset
         self.device, self.size = device, size
@@ -88,7 +89,7 @@ class GridEnv:
         self.nominal, self.goals = tensor(nominal), tensor(targets)
         self.links = torch.stack([link_frames(m, t, device, self.torso_id) for t in targets])
         self.offset = tensor(m.body("torso_link").pos).expand(size, 3)
-        self.student = Student(self.offset)
+        self.student = Student(self.offset, omit)
         self.up = tensor([0, 0, 1]).expand(size, 3)
         self.qi, self.vi = (torch.as_tensor(x, device=device) for x in (Q, V))
         self.low, self.high = tensor(m.jnt_range[m.actuator_trnid[:, 0]]).T
@@ -100,6 +101,8 @@ class GridEnv:
         self.d = self.sim.data
         self.dynamic = Refine(self, cases) if dynamic else None
         self.fixed_conditions = fixed_conditions
+        if self.dynamic:
+            self.dynamic.omit = omit
         self.reset(torch.ones_like(self.ids, dtype=torch.bool))
 
     def reset(self, mask):

@@ -64,6 +64,7 @@ def evaluate(
             folder if augmented_start else None,
             friction,
             event_frame,
+            ck.get("omit", "none"),
         )
         rows.extend(stats)
         if save_states:
@@ -85,7 +86,9 @@ def evaluate(
     return rows
 
 
-def rollout(net, nominal, cases, threads, switches, start_folder=None, friction=False, event_frame=225):
+def rollout(
+    net, nominal, cases, threads, switches, start_folder=None, friction=False, event_frame=225, omit="none"
+):
     n = len(cases)
     # 在全物理状态中保留自由箱体和被动铰链；两种策略从相同基础帧开始。
     initial = nominal[0].double().numpy()
@@ -105,7 +108,7 @@ def rollout(net, nominal, cases, threads, switches, start_folder=None, friction=
     pool = Rollout(nthread=threads)
     data = [mj.MjData(model) for _ in range(threads)]
     sensor = Onboard(model, n, "cpu", shared_noise=True)
-    student = Student(torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3))
+    student = Student(torch.tensor(model.body("torso_link").pos, dtype=torch.float32).expand(n, 3), omit)
     gravity = torch.tensor(np.stack([m.opt.gravity for m in models]), dtype=torch.float32)
     planes = np.zeros(n)
     reset = torch.ones(n, dtype=torch.bool)

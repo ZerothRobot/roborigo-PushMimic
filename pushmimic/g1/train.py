@@ -43,6 +43,7 @@ def train(args):
         args.seed,
         args.dynamic,
         args.conditions == "fixed",
+        args.omit,
     )
     net = ActorCritic(ACTOR_DIM, CRITIC_DIM, 23).to(args.device)
     torch.nn.init.orthogonal_(net.actor[-1].weight, 0.01)
@@ -73,6 +74,7 @@ def train(args):
         if (
             ck.get("teacher_hash") != teacher_hash
             or ck.get("conditions") != args.conditions
+            or ck.get("omit", "none") != args.omit
             or ck.get("dynamic", False) != args.dynamic
             or ck["mode"] != args.mode
             or ck["cases"] != cases
@@ -128,6 +130,8 @@ def train(args):
                 "plane_valid": a[:, :, -3].mean().item(),
                 "vision_valid": a[:, :, -2].mean().item(),
                 "iteration": it,
+                "omit": args.omit,
+                "samples": it * args.worlds * args.horizon,
                 "dynamic": args.dynamic,
                 "conditions": args.conditions,
                 "reward": r.mean().item(),
@@ -143,6 +147,8 @@ def train(args):
         if it == 1 or it % 100 == 0 or it == args.iterations:
             ck = {
                 "iteration": it,
+                "omit": args.omit,
+                "samples": it * args.worlds * args.horizon,
                 "dynamic": args.dynamic,
                 "conditions": args.conditions,
                 "policy": net.state_dict(),
@@ -157,7 +163,7 @@ def train(args):
             torch.save(ck, tmp)
             tmp.replace(args.output / "latest.pt")
             if it % (400 if args.dynamic else 1000) == 0 or it == args.iterations:
-                torch.save(net.state_dict(), args.output / f"policy_{it}.pt")
+                torch.save(ck if args.omit != "none" else net.state_dict(), args.output / f"policy_{it}.pt")
 
 
 if __name__ == "__main__":
@@ -178,6 +184,11 @@ if __name__ == "__main__":
     parser.add_argument("--teacher", type=Path)
     parser.add_argument("--teacher-weight", type=float, default=80.0)
     parser.add_argument("--conditions", choices=["fixed", "dynamic"])
+    parser.add_argument(
+        "--omit",
+        choices=["none", "capture", "stability", "terminal", "curriculum", "gate", "plane"],
+        default="none",
+    )
     options = parser.parse_args()
     if not 0 <= options.nominal_reset <= 1:
         parser.error("Reset probability outside [0,1]")
